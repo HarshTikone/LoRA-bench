@@ -52,7 +52,12 @@ def test_run_mode_is_validated_with_smoke_as_the_bounded_default():
     assert "64 if SMOKE_TEST else None" in source
     assert "16 if SMOKE_TEST else None" in source
     assert "PROBE_MAX_STEPS = 2 if SMOKE_TEST else 50" in source
-    assert "PROBE_EVAL_BATCH_SIZE = 4" in source
+    # Not a literal 4: this notebook has to run on a 16 GiB T4 and an 8 GiB
+    # local card. What must hold is the invariant that motivated the number --
+    # eval never runs at a bigger batch than training, and never above 4.
+    # (HF defaults it to 8, which OOMs an 8 GiB card on the logits alone.)
+    assert "PROBE_EVAL_BATCH_SIZE = min(4, PROBE_BATCH_SIZE)" in source
+    assert "FULL_EVAL_BATCH_SIZE = min(4, FULL_BATCH_SIZE)" in source
     assert "ALL_SWEEP_CANDIDATES[:1] if SMOKE_TEST else ALL_SWEEP_CANDIDATES" in source
     assert "expected_candidates = 1 if SMOKE_TEST else 3" in source
     assert "[8] if SMOKE_TEST else [8, 16, 32]" in source
@@ -77,7 +82,8 @@ def test_full_mode_records_reproducible_sweep_and_training_evidence():
     assert '"completed_optimizer_steps": trainer.state.global_step' in source
     assert '"log_history": trainer.state.log_history' in source
     assert '"peak_vram_bytes": torch.cuda.max_memory_allocated()' in source
-    assert 'with open("/content/full_training_result.json", "w")' in source
+    # Path, not prefix: WORK_DIR is /content on Colab and a local folder off it.
+    assert 'with open(WORK_DIR / "full_training_result.json", "w")' in source
     assert source.count('"run_mode": RUN_MODE') >= 6
 
 
@@ -131,7 +137,13 @@ def test_artifact_download_is_the_final_notebook_action():
     assert "preprocessing_counters.json" in final_source
     assert "write_checksums(artifact_dir, RUN_MODE)" in final_source
     assert "sha256_file(artifact_dir / relative_path) == digest" in final_source
-    assert final_source.rstrip().endswith("files.download(archive_path)")
+    # The download is the last ACTION, but it is Colab-only now -- off Colab the
+    # archive stays on disk and the cell says so instead of crashing on an
+    # import of google.colab. What must hold is that nothing happens after the
+    # archive is built except handing it over.
+    assert "files.download(archive_path)" in final_source
+    assert final_source.index("make_archive") < final_source.index("files.download(")
+    assert "if IS_COLAB:" in final_source
 
     earlier_source = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"][:-1])
     assert "files.download(" not in earlier_source

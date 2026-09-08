@@ -1,8 +1,8 @@
 """Typed config for the LoRA Bench pipeline.
 
-One YAML file (see configs/default.yaml) drives data prep today and will
-drive the Day 2+ fine-tuning/quantization/benchmark steps too, so config
-shape is defined once here rather than re-parsed ad hoc in each script.
+One YAML file (see configs/default.yaml) drives data prep, fine-tuning,
+quantization and the benchmark, so config shape is defined once here rather
+than re-parsed ad hoc in each script.
 """
 
 from __future__ import annotations
@@ -182,17 +182,18 @@ class ModelConfig:
 
 @dataclass
 class LoRAConfig:
-    """Starting LoRA hyperparameters.
+    """Shipped LoRA hyperparameters.
 
-    These are an informed starting point, not a tuned result — the past
-    "just a demo" checklist requires the *final* rank/hyperparameters be a
-    defended decision from an actual sweep. That sweep is Day 2 work; its
-    winner and reasoning get written into ADR.md then, and this default may
-    change as a result.
+    Rank and alpha come from the Day 2 sweep (r=8/16/32, alpha = 2*r),
+    which selected r=32 / alpha=64 by lowest finite completion-only
+    validation loss *within that run*. Those eval losses are not
+    comparable to the earlier Colab T4 figures (eval batch 1 vs 8;
+    Hugging Face averages unweighted per-eval-batch losses). Dropout
+    and target modules were not swept.
     """
 
-    r: int = 16
-    alpha: int = 32
+    r: int = 32
+    alpha: int = 64
     dropout: float = 0.05
     target_modules: list[str] = field(
         default_factory=lambda: ["q_proj", "k_proj", "v_proj", "o_proj"]
@@ -222,10 +223,93 @@ class LoRAConfig:
 
 
 @dataclass
+class EvalConfig:
+    """Day 3 benchmark settings. See ADR-0007.
+
+    The benchmark runs on ``test.jsonl``, never ``val.jsonl``: val selects
+    the checkpoint (``load_best_model_at_end`` / ``metric_for_best_model``),
+    so scoring on it would hand the fine-tuned variant an advantage the base
+    and quantized variants do not get. test is the only split untouched by
+    both training and selection.
+    """
+
+    split: str = "test"
+    # A deterministic first-N, not "whatever fits": three variants x N
+    # examples x up to max_new_tokens is a real time budget, so N is a
+    # decision that gets recorded in the benchmark manifest.
+    subset_size: int = 50
+    max_new_tokens: int = 300
+    # Greedy at benchmark time, matching the notebook's qualitative check.
+    # Recorded on every record rather than assumed.
+    greedy: bool = True
+    # USD/hour for the hardware the cost column prices. See
+    # eval.DEFAULT_GPU_HOURLY_USD for what this figure is and is not.
+    gpu_hourly_usd: float = 0.526
+    failure_similarity_threshold: float = 0.5
+
+    def __post_init__(self) -> None:
+        if self.split not in ("train", "val", "test"):
+            raise ValueError(f"split must be one of train/val/test, got {self.split!r}")
+        for name in ("subset_size", "max_new_tokens"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        if not isinstance(self.greedy, bool):
+            raise ValueError(f"greedy must be a bool, got {self.greedy!r}")
+        for name in ("gpu_hourly_usd", "failure_similarity_threshold"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"{name} must be a finite number, got {value!r}")
+        if self.gpu_hourly_usd < 0:
+            raise ValueError(f"gpu_hourly_usd must be >= 0, got {self.gpu_hourly_usd}")
+        if not (0.0 <= self.failure_similarity_threshold <= 1.0):
+            raise ValueError(
+                "failure_similarity_threshold must be within [0, 1], "
+                f"got {self.failure_similarity_threshold}"
+            )
+
+
+@dataclass
+class QuantConfig:
+    """Day 3 quantization settings. See ADR-0006.
+
+    ``merge_dtype`` is not a formality: the adapter was trained against
+    NF4-dequantized weights, and merging it into an fp16 base is the step
+    where a "quantized model" could quietly stop being the model that was
+    fine-tuned.
+    """
+
+    method: str = "gguf"
+    level: str = "Q4_K_M"
+    merge_dtype: str = "float16"
+    # Number of layers offloaded to the GPU by llama.cpp. -1 means all.
+    # A silent fall back to CPU turns the comparison table into a
+    # CPU-vs-GPU measurement wearing a quantization label, so the notebook
+    # asserts the accepted value at runtime rather than trusting this.
+    n_gpu_layers: int = -1
+
+    def __post_init__(self) -> None:
+        if self.method not in ("gguf", "awq"):
+            raise ValueError(f"method must be gguf or awq, got {self.method!r}")
+        for name in ("level", "merge_dtype"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string, got {value!r}")
+        if type(self.n_gpu_layers) is not int or self.n_gpu_layers < -1:
+            raise ValueError(f"n_gpu_layers must be an integer >= -1, got {self.n_gpu_layers!r}")
+
+
+@dataclass
 class Config:
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     lora: LoRAConfig = field(default_factory=LoRAConfig)
+    eval: EvalConfig = field(default_factory=EvalConfig)
+    quant: QuantConfig = field(default_factory=QuantConfig)
 
     def __post_init__(self) -> None:
         """Cross-section invariant: data.max_combined_chars must plausibly
@@ -288,7 +372,7 @@ def load_config(path: str | Path) -> Config:
     if not isinstance(raw, Mapping):
         raise ValueError(f"Config root must be a mapping, got {type(raw).__name__}")
 
-    known_sections = {"data", "model", "lora"}
+    known_sections = {"data", "model", "lora", "eval", "quant"}
     unknown_sections = set(raw) - known_sections
     if unknown_sections:
         raise ValueError(f"Unknown config section(s): {sorted(unknown_sections)}")
@@ -297,4 +381,6 @@ def load_config(path: str | Path) -> Config:
         data=_build_section(DataConfig, raw.get("data")),
         model=_build_section(ModelConfig, raw.get("model")),
         lora=_build_section(LoRAConfig, raw.get("lora")),
+        eval=_build_section(EvalConfig, raw.get("eval")),
+        quant=_build_section(QuantConfig, raw.get("quant")),
     )

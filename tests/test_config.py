@@ -1,3 +1,5 @@
+import pathlib
+
 import pytest
 
 from lora_bench.config import (
@@ -5,10 +7,14 @@ from lora_bench.config import (
     INSTRUCTION_OVERHEAD_CHARS_ESTIMATE,
     Config,
     DataConfig,
+    EvalConfig,
     LoRAConfig,
     ModelConfig,
+    QuantConfig,
     load_config,
 )
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def test_load_default_config_matches_dataclass_defaults():
@@ -149,3 +155,59 @@ def test_config_sections_are_independently_overridable(tmp_path):
     assert cfg.model.base_model == "some/other-model"
     assert cfg.data == DataConfig()  # untouched section keeps its defaults
     assert cfg.model.max_seq_len == ModelConfig().max_seq_len
+
+
+# ------------------------------------------------- Day 3: eval/quant sections
+
+
+def test_eval_section_defaults_to_the_held_out_split():
+    """val selects the checkpoint; benchmarking on it would flatter the
+    fine-tuned variant. See ADR-0007."""
+    assert EvalConfig().split == "test"
+
+
+def test_eval_rejects_an_unknown_split():
+    with pytest.raises(ValueError, match="split must be one of"):
+        EvalConfig(split="validation")
+
+
+@pytest.mark.parametrize("field_name", ["subset_size", "max_new_tokens"])
+def test_eval_rejects_non_positive_sizes(field_name):
+    with pytest.raises(ValueError, match=field_name):
+        EvalConfig(**{field_name: 0})
+
+
+def test_eval_rejects_negative_rate_and_out_of_range_threshold():
+    with pytest.raises(ValueError, match="gpu_hourly_usd"):
+        EvalConfig(gpu_hourly_usd=-1.0)
+    with pytest.raises(ValueError, match="failure_similarity_threshold"):
+        EvalConfig(failure_similarity_threshold=1.5)
+
+
+def test_quant_rejects_unknown_method_and_bad_layer_count():
+    with pytest.raises(ValueError, match="method must be"):
+        QuantConfig(method="ggml")
+    with pytest.raises(ValueError, match="n_gpu_layers"):
+        QuantConfig(n_gpu_layers=-2)
+
+
+def test_load_config_accepts_eval_and_quant_sections(tmp_path):
+    """config.py's docstring promised these sections; load_config used to
+    reject them outright."""
+    path = tmp_path / "c.yaml"
+    path.write_text("eval:\n  subset_size: 10\nquant:\n  level: Q5_K_M\n", encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.eval.subset_size == 10
+    assert cfg.quant.level == "Q5_K_M"
+
+
+def test_load_config_still_rejects_a_genuinely_unknown_section(tmp_path):
+    path = tmp_path / "c.yaml"
+    path.write_text("nonsense:\n  a: 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unknown config section"):
+        load_config(path)
+
+
+def test_shipped_config_matches_the_day2_sweep_winner():
+    cfg = load_config(REPO_ROOT / "configs" / "default.yaml")
+    assert (cfg.lora.r, cfg.lora.alpha) == (32, 64)

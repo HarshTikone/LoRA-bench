@@ -2,9 +2,11 @@
 # src/lora_bench/config.py explicitly, so the values that actually drive a
 # run are reviewable here instead of hidden in code.
 #
-# See ADR.md for why these specific choices (model, dataset) and the
-# "Day 2 sweep" note in config.py for why the LoRA block is a starting
-# point rather than a final, defended value.
+# See ADR.md for why these specific choices (model, dataset). The LoRA
+# rank/alpha pair is the Day 2 sweep winner (lowest finite completion-only
+# validation loss among r=8/16/32 with alpha = 2*r), not a starting guess.
+# That selection is within-run only: do not table those eval losses next to
+# the earlier Colab T4 numbers (eval batch 1 vs 8).
 
 data:
   dataset_name: hitoshura25/cvefixes
@@ -27,7 +29,26 @@ model:
   max_seq_len: 1024
 
 lora:
-  r: 16
-  alpha: 32
+  r: 32
+  alpha: 64
   dropout: 0.05
   target_modules: [q_proj, k_proj, v_proj, o_proj]
+
+# Day 3 benchmark. Runs on test.jsonl -- val selects the checkpoint, so
+# scoring on val would flatter the fine-tuned variant. See ADR-0007.
+eval:
+  split: test
+  subset_size: 50
+  max_new_tokens: 300
+  greedy: true
+  # AWS g4dn.xlarge on-demand INSTANCE-hour (one T4), us-east-1, checked
+  # 2026-08-24. Not a GPU-hour, and not the rate for a local laptop GPU.
+  gpu_hourly_usd: 0.526
+  failure_similarity_threshold: 0.5
+
+# Day 3 quantization. See ADR-0006.
+quant:
+  method: gguf
+  level: Q4_K_M
+  merge_dtype: float16
+  n_gpu_layers: -1

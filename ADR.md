@@ -474,3 +474,75 @@ dataset's structure. Flagged here now so it doesn't get improvised later.
 **Revisit if:** Day 3/4's eval (see above) finds evidence of CWE-level (not
 just CVE-level) memorization, or finds the CWE-conditioning framing itself
 doesn't match how the eventual benchmark prompts are posed.
+
+## ADR-0006 — LoRA rank 32 (alpha 64), chosen by sweep; train for 2 epochs, not 3
+
+**Date:** 2026-09-07 (Day 2 close, first full local run)
+
+**Decision:** Ship `r=32`, `alpha=64` (`configs/default.yaml`, `LoRAConfig`).
+Selected by a three-candidate sweep over `r ∈ {8, 16, 32}` with `alpha = 2r`,
+dropout and `target_modules` held fixed so rank is the only variable. Every
+figure below comes from `lora_bench_training_artifacts.zip`
+(`lora_sweep_results.json` and `run_metadata.json`) produced by the run at
+`git_sha 40a4d33`; none is estimated.
+
+**Sweep (50-step probes, completion-only validation loss):**
+
+| rank | alpha | val_loss | peak VRAM |
+|---|---|---|---|
+| 8 | 16 | 0.9955 | 3.81 GiB |
+| 16 | 32 | 0.9747 | 4.69 GiB |
+| **32** | **64** | **0.9576** | 5.61 GiB |
+
+**Full run at r=32** (2,397 train / 300 val examples, 3 epochs, 450 steps,
+effective batch 16): eval loss 0.9184 → 0.8892 → 0.8783 → **0.8702 (step
+296)** → 0.8781 → 0.8776 → 0.8775. Train loss 1.3158 → 0.8167.
+
+**Why r=32:** lowest validation loss of the three probed, and the ordering is
+monotone in rank rather than noisy, which is the pattern you would expect if
+rank is the operative variable. Peak VRAM rises monotonically too (3.81 →
+4.69 → 5.61 GiB) and even the largest fits the 7.93 GiB card with headroom,
+so the extra capacity costs nothing that mattered here.
+
+**What this does NOT establish:**
+- **r=32 is the best of three probed, not an optimum.** Loss was still
+  falling at the top of the swept range. A defensible next step is probing
+  r=64 rather than treating 32 as converged.
+- **These are 50-step probes**, not converged losses per rank. They rank the
+  candidates; they are not each rank's final quality.
+- **The probes' `elapsed_seconds` must not be read as a per-rank cost.**
+  Recorded: 1002 s (r=8), 674 s (r=16), 461 s (r=32) — *decreasing* with
+  rank, which is backwards. That is first-candidate warm-up (allocator
+  growth, cuDNN autotune, cold caches), not a property of rank. Use
+  `peak_vram_bytes` for the cost axis; it is monotone and means what it says.
+
+**Amendment to the epoch count:** validation loss bottomed at **step 296
+(epoch 2.0)** and rose slightly for the rest of epoch 3. The shipped adapter
+is nonetheless correct — `load_best_model_at_end=True` with
+`metric_for_best_model="eval_loss"` restored checkpoint-296 before saving —
+but the third epoch bought nothing and cost roughly a third of a five-hour
+run. **Future runs should use `FULL_EPOCHS = 2`.** The default is left at 3
+in the notebook only because changing it would invalidate the comparison the
+numbers above come from; change it with the next full run.
+
+**Comparability caveat — this one is load-bearing.** These eval losses were
+measured at `per_device_eval_batch_size=1`. Earlier Colab T4 figures used
+Hugging Face's default of 8. Hugging Face averages per-eval-batch losses
+unweighted, so with variable-length sequences the two are on different
+scales: an identical model scored 1.2179 at batch 8 and 1.3289 at batch 1 on
+the same two-step probe, with byte-identical train loss. **Never table these
+against the Colab numbers.** Any future comparison must fix eval batch size
+and say what it was.
+
+**Hardware note:** this run was local (RTX 5050 Laptop, 8 GiB, Windows,
+sm_120), not the free Colab T4 the notebook header still describes. The
+eval-batch default of 8 was the direct cause of repeated OOMs on the smaller
+card — full logits are materialized per batch (`batch × seq × 151,936 vocab`,
+upcast to fp32 ≈ 4.6 GiB at batch 8) before the cross-entropy reduction.
+Capping eval batch to the training batch cut peak VRAM from 8.64 GiB
+(spilling into system RAM via WDDM) to 3.36 GiB. See ADR-0007 for which
+hardware the benchmark's cost column prices.
+
+**Revisit if:** a probe at r=64 continues the downward trend (the swept range
+was too narrow); or a sweep over `target_modules`/dropout — neither of which
+was varied here — moves validation loss more than rank did.

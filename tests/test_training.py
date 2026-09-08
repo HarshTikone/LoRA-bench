@@ -37,6 +37,7 @@ class FakeTokenizer:
 
 def example() -> FixDiffExample:
     return FixDiffExample(
+        example_id="ex-0001",
         cve_id="CVE-1",
         cwe_id="CWE-1",
         cwe_name="weakness",

@@ -378,6 +378,7 @@ def test_to_chat_messages_shape_and_content():
 def _dummy_examples(n: int) -> list[FixDiffExample]:
     return [
         FixDiffExample(
+            example_id="ex-0001",
             cve_id=f"CVE-X-{i}",
             cwe_id="CWE-0",
             cwe_name="n/a",
@@ -428,6 +429,7 @@ def _grouped_examples(n_groups: int, seed: int) -> list[FixDiffExample]:
         for i in range(size):
             examples.append(
                 FixDiffExample(
+                    example_id="ex-0002",
                     cve_id=f"CVE-{g}",
                     cwe_id="CWE-0",
                     cwe_name="n/a",
@@ -472,6 +474,7 @@ def _heavy_tailed_grouped_examples(
     for g in range(n_singletons):
         examples.append(
             FixDiffExample(
+                example_id="ex-0003",
                 cve_id=f"CVE-s{g}",
                 cwe_id="CWE-0",
                 cwe_name="n/a",
@@ -489,6 +492,7 @@ def _heavy_tailed_grouped_examples(
         for i in range(size):
             examples.append(
                 FixDiffExample(
+                    example_id="ex-0004",
                     cve_id=f"CVE-big{g}",
                     cwe_id="CWE-0",
                     cwe_name="n/a",
@@ -609,6 +613,7 @@ def test_split_examples_cannot_balance_a_group_larger_than_a_splits_target():
     # read as an unnoticed gap.
     examples = [
         FixDiffExample(
+            f"ex-huge-{i}",
             "CVE-huge",
             "CWE-0",
             "n/a",
@@ -624,6 +629,7 @@ def test_split_examples_cannot_balance_a_group_larger_than_a_splits_target():
         for i in range(950)
     ] + [
         FixDiffExample(
+            f"ex-0006-{g}",
             f"CVE-s{g}",
             "CWE-0",
             "n/a",
@@ -807,3 +813,93 @@ def test_jsonl_round_trip(tmp_path):
 
     loaded = read_jsonl(path)
     assert [e.to_dict() for e in loaded] == [e.to_dict() for e in examples]
+
+
+# ------------------------------------------------------- example_id (Day 3)
+
+
+def _raw_rows(n: int) -> list[dict]:
+    """n distinct raw rows that all survive clean_record."""
+    return [
+        {
+            "cve_id": f"CVE-2021-{i:04d}",
+            "cve_description": "desc",
+            "cwe_id": "CWE-79",
+            "cwe_name": "XSS",
+            "severity": "HIGH",
+            "language": "Python",
+            "repo_url": "https://github.com/o/r",
+            "hash": f"commit{i}",
+            "vulnerable_code": f"def f_{i}():\n    return eval(x)\n",
+            "fixed_code": f"def f_{i}():\n    return literal_eval(x)\n",
+            "diff_with_context": f"--- a\n+++ b\n@@ -1 +1 @@ {i}\n",
+        }
+        for i in range(n)
+    ]
+
+
+def test_example_id_is_unique_across_a_produced_split():
+    """cve_id cannot serve as the key -- one CVE spans many changed-file
+    rows -- so the benchmark needs a genuinely per-row id to pair variants."""
+    cfg = DataConfig(max_examples=None)
+    cleaned, _ = filter_records(_raw_rows(40), cfg)
+    examples = [to_example(rec) for rec in cleaned]
+    ids = [e.example_id for e in examples]
+    assert len(ids) == len(examples)
+    assert len(set(ids)) == len(ids)
+
+
+def test_example_id_is_stable_across_two_identical_runs():
+    """Deterministic, so a re-run of data prep at the same pinned dataset
+    revision reproduces the same ids and old benchmark records stay joinable."""
+    cfg = DataConfig(max_examples=None)
+    first = [to_example(r).example_id for r in filter_records(_raw_rows(20), cfg)[0]]
+    second = [to_example(r).example_id for r in filter_records(_raw_rows(20), cfg)[0]]
+    assert first == second
+
+
+def test_example_id_distinguishes_rows_that_share_a_cve():
+    """The exact case cve_id gets wrong: one CVE, several changed files."""
+    base = _raw_rows(1)[0]
+    rows = [
+        dict(
+            base,
+            hash="c1",
+            vulnerable_code="def alpha():\n    return eval(user_input)\n",
+            fixed_code="def alpha():\n    return literal_eval(user_input)\n",
+        ),
+        dict(
+            base,
+            hash="c2",
+            vulnerable_code="def beta():\n    return eval(other_input)\n",
+            fixed_code="def beta():\n    return literal_eval(other_input)\n",
+        ),
+    ]
+    cleaned, _ = filter_records(rows, DataConfig(max_examples=None))
+    examples = [to_example(rec) for rec in cleaned]
+    assert len({e.cve_id for e in examples}) == 1
+    assert len({e.example_id for e in examples}) == 2
+
+
+def test_from_dict_rejects_unknown_field():
+    payload = to_example(
+        filter_records(_raw_rows(1), DataConfig(max_examples=None))[0][0]
+    ).to_dict()
+    payload["surprise"] = 1
+    with pytest.raises(ValueError, match="unknown FixDiffExample field"):
+        FixDiffExample.from_dict(payload)
+
+
+def test_from_dict_points_at_data_prep_when_example_id_is_missing():
+    """Pre-example_id jsonl files must fail with a fix, not a bare TypeError."""
+    payload = to_example(
+        filter_records(_raw_rows(1), DataConfig(max_examples=None))[0][0]
+    ).to_dict()
+    del payload["example_id"]
+    with pytest.raises(ValueError, match="re-run data prep"):
+        FixDiffExample.from_dict(payload)
+
+
+def test_example_id_round_trips_through_to_dict():
+    example = to_example(filter_records(_raw_rows(1), DataConfig(max_examples=None))[0][0])
+    assert FixDiffExample.from_dict(example.to_dict()) == example

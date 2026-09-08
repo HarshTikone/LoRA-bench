@@ -260,6 +260,10 @@ def to_example(rec: dict) -> FixDiffExample:
         cwe_name=rec["cwe_name"],
     )
     return FixDiffExample(
+        # Same fingerprint dedup keys on, truncated: 16 hex chars is 64 bits,
+        # which over a few thousand examples has no realistic collision risk
+        # and stays readable in a failure-case table.
+        example_id=_record_fingerprint(rec)[:16],
         cve_id=rec["cve_id"],
         cwe_id=rec["cwe_id"],
         cwe_name=rec["cwe_name"],

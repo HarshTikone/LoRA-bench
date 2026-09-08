@@ -38,6 +38,18 @@ RAW_FIELDS = (
 class FixDiffExample:
     """One cleaned CVE-fix instruction-tuning example."""
 
+    # Stable, deterministic identity for ONE example. cve_id cannot serve
+    # this purpose: one CVE routinely spans several changed-file rows (that
+    # is ADR-0004's whole premise), so it identifies a group, not a row.
+    # Day 3's benchmark needs a per-row key to pair a base record with its
+    # fine-tuned counterpart and answer "did fine-tuning fix THIS example".
+    # Derived from cvefixes._record_fingerprint, which already computes a
+    # sha256 over identifiers + language + both code fields + diff, and
+    # which dedup uses -- so uniqueness across a cleaned split is guaranteed
+    # by construction, and the value is stable across runs for a pinned
+    # dataset revision.
+    example_id: str
+
     cve_id: str
     cwe_id: str
     cwe_name: str
@@ -56,5 +68,25 @@ class FixDiffExample:
 
     @classmethod
     def from_dict(cls, d: dict) -> FixDiffExample:
-        known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in d.items() if k in known})
+        """Strict: unknown or missing keys raise rather than being dropped.
+
+        Silently dropping keys means a file written by newer code and read
+        by older code loses fields with no signal, which is the failure Day
+        1 already decided this pipeline must not have.
+        """
+        known = set(cls.__dataclass_fields__)
+        unknown = sorted(set(d) - known)
+        if unknown:
+            raise ValueError(f"unknown FixDiffExample field(s): {unknown}")
+        missing = sorted(known - set(d))
+        if missing:
+            hint = ""
+            if missing == ["example_id"]:
+                hint = (
+                    " -- this file predates example_id; re-run data prep "
+                    "(python -m lora_bench.data.cvefixes) to regenerate it. "
+                    "The dataset revision is pinned, so the content is "
+                    "reproduced identically."
+                )
+            raise ValueError(f"missing FixDiffExample field(s): {missing}{hint}")
+        return cls(**d)

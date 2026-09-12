@@ -127,6 +127,10 @@ finite (`1.2186365`), peak allocated VRAM was `9,274,672,640` bytes, and a
 freshly reloaded adapter generated a non-empty deterministic response. The
 private ZIP's SHA-256 is recorded in `REVIEW.md`; these smoke figures are
 stack-validation evidence, not a rank decision or a quality benchmark.
+They were measured at Hugging Face's default eval batch of 8. Later
+local/low-VRAM runs eval at batch 1; Trainer's unweighted per-batch
+average puts those losses on a different scale, so they must not appear
+in the same table as this Colab number.
 Full-mode artifacts add all three probe results, the selected winner,
 three-epoch trainer history, fresh-base reload evidence, and SHA-256 hashes
 for every staged payload file (excluding the checksum manifest itself).

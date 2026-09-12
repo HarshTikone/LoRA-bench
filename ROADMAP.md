@@ -75,36 +75,45 @@ instead of an implicit boundary.
   selection rule, three-epoch metrics/history, fresh 4-bit reload evidence,
   and per-payload SHA-256 checksums in the private full-training ZIP.
 
-- [~] **Day 3 — Quantization + benchmark harness. Partially shipped; blocked on real hardware.**
-  Shipped: `src/lora_bench/eval.py` (the repo-side, non-GPU benchmark
-  harness — scoring, bootstrap CIs, paired comparison, markdown rendering,
-  fully unit-tested); `scripts/merge_adapter.py` (merges the trained
-  adapter into an fp16 base on CPU, with an automatic tokenizer-schema fix
-  for the transformers 5-vs-4 gap between the merge and the GGUF
-  converter); `scripts/verify_merge.py` (the merge-fidelity check ADR-0006
-  calls for — base+adapter vs. merged model, measured together, one
-  `transformers` version, never against a historical number); GGUF
-  conversion and Q4_K_M quantization, both actually run, with sizes and
-  toolchain provenance in ADR-0006; `to_prompt_messages`, extracted so the
+- [x] **Day 3 — Quantization + benchmark harness. Shipped, all-CPU.**
+  Shipped: `src/lora_bench/eval.py` (the repo-side benchmark harness —
+  scoring, bootstrap CIs, paired comparison, markdown rendering, full
+  provenance via `BenchmarkManifest`, fully unit-tested);
+  `scripts/merge_adapter.py` (merges the trained adapter into an fp16 base
+  on CPU, with an automatic tokenizer-schema fix for the transformers
+  5-vs-4 gap between the merge and the GGUF converter);
+  `scripts/verify_merge.py` (the merge-fidelity check ADR-0006 calls for);
+  GGUF conversion and Q4_K_M quantization, with sizes and toolchain
+  provenance in ADR-0006; `to_prompt_messages`, extracted so the
   inference-time prompt has the same single, tested definition training
-  does.
+  does; the notebook's benchmark-producer cells, actually run, producing
+  `benchmark_records.jsonl`/`benchmark_manifest.json`; ADR-0007.
 
   **Found the hard way:** llama.cpp's Windows binaries are blocked outright
   by Smart App Control on this Windows 11 Home machine (CodeIntegrity Event
-  3077, identical failure on the CUDA and CPU builds) — quantization runs in
-  WSL2 instead. Separately, this laptop's NVIDIA GPU driver is not
+  3077, identical failure on the CUDA and CPU builds) — quantization and
+  serving run in WSL2 instead. This laptop's NVIDIA GPU driver is not
   functioning at the Windows OS level (Device Manager shows the RTX 5050
   Laptop GPU with status "Unknown", absent from the active display-driver
-  list entirely) — a problem below WSL2, CUDA, or llama.cpp, that a WSL VM
-  restart did not fix. See ADR-0007 for what that means for the benchmark's
-  latency/cost columns.
+  list entirely) — a problem below WSL2, CUDA, or llama.cpp that a WSL VM
+  restart did not fix, and that ADR-0006 confirms is a regression since Day
+  2's training run (which used this same GPU). A `/mnt/c` mmap of a ~1GB
+  GGUF is unreliable enough to throw a spurious "corrupted" error — a false
+  alarm reported before being fully isolated, then corrected in ADR-0006;
+  the fix is running llama.cpp against WSL's native filesystem instead.
 
-  **What did not ship:** the notebook cells that actually run
-  base/fine-tuned/quantized generation over `test.jsonl` and write
-  `benchmark_records.jsonl`, and ADR-0007 itself. Quality and size numbers
-  for the quantized artifact can still be reported honestly; latency,
-  throughput, and cost cannot, on this hardware, and are recorded as `n/a`
-  rather than guessed or borrowed from a different machine.
+  **The benchmark ran anyway, entirely on CPU** — not the GPU-vs-GPU
+  comparison originally planned, but a real one: base/fine-tuned/quantized
+  over a 12-example `test.jsonl` subset (`max_new_tokens=128`, both reduced
+  from `EvalConfig`'s defaults and recorded as such — the full default is a
+  ~6.5-hour run at this CPU's measured ~1.28 tok/s for the torch variants).
+  Fine-tuning's effect is real and visible even at this sample size: mean
+  sequence similarity 0.137 (base) vs. 0.376 (fine-tuned), and the base
+  model never stops on its own (100% capped) while the fine-tuned/quantized
+  models do most of the time (33%). The merge-fidelity check found real
+  drift (+0.1239 eval_loss); the benchmark's quantized-row quality number
+  carries that as an explicit caveat rather than a hidden assumption. Full
+  results and methodology in ADR-0007.
 
 - [ ] **Day 4 — Wire the full pipeline + report.**
   One Colab notebook that runs data prep -> fine-tune -> quantize ->

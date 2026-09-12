@@ -9,20 +9,21 @@ laptop GPU instead (see ADR-0007 for what that means for the cost column).
 Everything else (data prep, config, the eval/benchmark harness) is plain,
 unit-tested Python that runs here, with no GPU.
 
-**Status:** Days 1-2 are done, including a full local fine-tuning run
+**Status:** Days 1-3 are done. Day 2: a full local fine-tuning run
 (r=32/alpha=64 per ADR-0006's sweep; adapter's best validation loss 0.8702).
-Day 3 has produced a quantized artifact — GGUF conversion and Q4_K_M
-quantization both ran, with provenance recorded in ADR-0006 — but is not
-done: the benchmark harness code exists and is tested, while the notebook
-cells that actually run base/fine-tuned/quantized generation and produce
-`benchmark_records.jsonl` have not. See [ROADMAP.md](ROADMAP.md) for what's
-shipped vs. blocked and [ADR.md](ADR.md) for why the model/dataset/quant
-choices were made, including a driver-level GPU issue on this machine that
-ADR-0007 documents.
+Day 3: GGUF conversion and Q4_K_M quantization, a merge-fidelity check
+(real drift found and documented, not hidden), and a real
+base-vs-fine-tuned-vs-quantized benchmark run — **entirely on CPU**, since
+this machine's GPU driver is not functioning (ADR-0007). See
+[ROADMAP.md](ROADMAP.md) for what shipped and [ADR.md](ADR.md) for why,
+including ADR-0007's full methodology and results.
 
-This repo will not claim a comparison result until an actual Colab T4 run
-has produced it — anything reported as measured always came from a real
-run, never a fabricated placeholder.
+This repo will not claim a comparison result that didn't come from an
+actual run — the numbers in ADR-0007 came from `benchmark_records.jsonl`,
+produced by the notebook's benchmark cells against real model output, never
+a fabricated placeholder. They are CPU numbers, on a 12-example subset, for
+reasons ADR-0007 states plainly rather than implying a larger or
+GPU-backed run that didn't happen.
 
 ## What's here vs. what's coming
 
@@ -31,10 +32,10 @@ run, never a fabricated placeholder.
 | Data prep (CVEfixes -> instruction JSONL) | here (CPU, tested) | done (Day 1) |
 | LoRA/QLoRA fine-tune + rank sweep | local (full run) | done (Day 2) — r=32, best val loss 0.8702 |
 | GGUF conversion + Q4_K_M quantization | local CPU + WSL2 (llama.cpp) | done (Day 3) — see ADR-0006 for sizes/provenance |
-| Merge-fidelity check (`scripts/verify_merge.py`) | here (CPU, tested) | done (Day 3) — see ADR-0006 for the result |
-| GPU offload / latency+cost benchmarking | local GPU | **blocked** (Day 3) — driver-level issue, see ADR-0007 |
+| Merge-fidelity check (`scripts/verify_merge.py`) | here (CPU, tested) | done (Day 3) — real drift found, see ADR-0006 |
+| GPU offload for benchmarking | local GPU | **blocked** — driver-level issue, see ADR-0007 |
 | Eval/benchmark harness code (quality/latency/memory/cost) | here (CPU, tested) | done (Day 3) |
-| Benchmark producer cells (actually run base/fine-tuned/quantized) | local CPU (notebook) | in progress (Day 3) |
+| Benchmark run (base/fine-tuned/quantized, all-CPU) | local CPU (notebook) | done (Day 3) — see ADR-0007 for results |
 | End-to-end notebook + report | local | not started (Day 4) |
 
 ## Repo layout
@@ -188,6 +189,22 @@ It loads base(4-bit)+adapter and the merged model in one process and diffs
 their eval loss against each other — never against a number recorded under a
 different `transformers` version (see ADR-0006's tokenizer/version notes for
 why that comparison would be meaningless).
+
+## Running the benchmark (Day 3, local, CPU)
+
+The notebook's benchmark section (data prep -> fine-tune -> quantize ->
+**benchmark** -> report) needs `llama-server` already running against the
+Q4_K_M GGUF **from WSL's native filesystem** before its cells run:
+
+```bash
+wsl bash -c "cp /mnt/c/Users/<you>/lora_bench_runs/lora_bench-Q4_K_M.gguf ~/lora_bench_runs/"
+wsl bash -c "cd ~/lcpp/llama-b<release> && ./llama-server -m ~/lora_bench_runs/lora_bench-Q4_K_M.gguf --port 8090 -c 2048"
+```
+
+WSL2 forwards `localhost`, so the notebook (running in this repo's own
+venv, not WSL) reaches it at `http://127.0.0.1:8090` directly. See
+ADR-0007 for why this benchmark ran entirely on CPU (this machine's GPU
+driver is not functioning) and what that means for the results.
 
 ## Tests
 

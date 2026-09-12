@@ -547,6 +547,213 @@ hardware the benchmark's cost column prices.
 was too narrow); or a sweep over `target_modules`/dropout — neither of which
 was varied here — moves validation loss more than rank did.
 
+## ADR-0007 — Benchmark methodology: an all-CPU run, and why
+
+**Date:** 2026-09-11 (Day 3 close)
+
+This ADR documents how the base/fine-tuned/quantized comparison was actually
+run, not how the project brief originally assumed it would run. Two hardware
+facts changed the shape of the benchmark from what ADR-0006 anticipated, and
+both are recorded here rather than smoothed over.
+
+### The GPU is not usable on this machine
+
+`Get-PnpDevice` shows the RTX 5050 Laptop GPU with status **"Unknown"**,
+absent entirely from `Win32_VideoController`'s active display-driver list.
+No Device Manager error code, not disabled via `ConfigFlags` -- just not
+bound to a functioning driver. This is below WSL2, CUDA, and llama.cpp:
+`nvidia-smi` inside WSL2 fails with `Failed to initialize NVML`, and
+`dmesg` shows the paravirtualized GPU kernel driver (`dxgkrnl`) itself
+failing ioctls (`dxgkio_query_adapter_info: Ioctl failed: -22`) plus a
+kernel WARNING in the GPU sync path. A `wsl --shutdown` and restart did not
+clear it. This is a driver-level regression on this specific machine, not a
+llama.cpp, WSL2, or CUDA-toolkit configuration problem -- ADR-0006 confirms
+the same GPU trained the adapter (RTX 5050 Laptop, 8 GiB), so this broke
+sometime between that run and Day 3, not before it.
+
+Fixing it needs a driver reinstall and likely a reboot -- outside what this
+session did unattended. Every variant in this benchmark ran on CPU as a
+result, not by choice.
+
+### Windows 11 Home's Smart App Control blocks llama.cpp outright
+
+Separately (see ADR-0006's amendment): Smart App Control's code-integrity
+policy blocks llama.cpp's unsigned prebuilt binaries natively on Windows
+(CodeIntegrity Event 3077, identical failure on the CUDA and CPU release
+builds). All llama.cpp work -- conversion, quantization, and now serving --
+runs in WSL2 instead.
+
+### The consequence: this is an all-CPU benchmark, priced as one
+
+The original plan (base/fine-tuned on GPU via transformers, quantized via
+llama.cpp with GPU offload) is not available on this machine. Rather than
+reporting quality/size only and leaving latency/cost as n/a, every variant
+generated on CPU, and every variant's latency/throughput/cost is a real,
+measured CPU number -- not a caveated substitute for a GPU number that
+doesn't exist:
+
+- **base, finetuned:** transformers + bitsandbytes NF4, device_map="cpu".
+  Measured throughput: ~1.28 tok/s (16 threads).
+- **quantized:** Q4_K_M via llama-server (llama.cpp b10883), CPU backend,
+  in WSL2. Measured throughput: ~30 tok/s generation, ~111 tok/s prompt
+  processing.
+
+This is a coherent, single-hardware-class benchmark (one CPU, three
+variants), not three variants each priced against whatever hardware
+happened to work. It answers a different question than the GPU-vs-GPU
+comparison originally planned: not "how fast is the quantized model
+relative to the others on the hardware you'd actually deploy on," but "how
+do these three variants compare when nothing on this machine can use its
+GPU." Both are legitimate; this ADR is explicit about which one this
+benchmark actually measures.
+
+### The split: test.jsonl, never val
+
+val.jsonl selected the checkpoint (load_best_model_at_end,
+metric_for_best_model="eval_loss"); scoring the fine-tuned variant on the
+split that picked its own checkpoint would hand it an advantage the base and
+quantized variants never get a chance at. test.jsonl is the only split
+untouched by both training and model selection. EvalConfig.split already
+defaults to "test" for this reason (see its docstring).
+
+### Subset size and decoding: a documented deviation, not a silent shortcut
+
+EvalConfig defaults to subset_size=50, max_new_tokens=300. This run used
+subset_size=12, max_new_tokens=128, recorded in benchmark_manifest.json,
+not assumed from the config. Why: at ~1.28 tok/s, the full default is
+50 x 300 / 1.28 ~= 3.25 hours -- per torch variant, ~6.5 hours for
+base+finetuned combined, before the quantized variant even starts. That is
+not a reasonable single-session budget. subset_size=12 and
+max_new_tokens=128 bring base+finetuned to roughly 20 minutes each, ~40
+minutes combined, plus a few minutes for the quantized variant.
+
+This is the same "deterministic first-N, a decision recorded in the
+manifest" principle EvalConfig's own comments already describe for
+subset_size -- applied under a real constraint this run actually hit, not a
+hypothetical one. Decoding was greedy throughout, recorded per record
+(greedy: true, max_new_tokens: 128), never assumed.
+
+### Quality: exact match after extract_code, with counts and CIs
+
+Qwen2.5-Coder-Instruct wraps output in markdown fences by construction;
+scoring raw text would make exact match zero for every variant regardless
+of quality, which is eval.py's whole reason for applying extract_code
+before comparison. Real run, n=12, `subset_size=12`/`max_new_tokens=128`
+(see above):
+
+| variant | n | exact match | mean similarity | mean latency (s) | ms/output tok | capped | cost/1k tok |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base | 12 | 0/12 (0.0%) | 0.137 (CI 0.079–0.208) | 120.13 | 938.5 | **100%** | $0.177 |
+| finetuned | 12 | 0/12 (0.0%) | 0.376 (CI 0.227–0.527) | 77.83 | 996.7 | 33% | $0.188 |
+| quantized | 12 | 0/12 (0.0%) | 0.379 (CI 0.239–0.519) | 4.48 | 57.4 | 33% | $0.011 |
+
+**Exact match is zero across the board** -- expected at `max_new_tokens=128`
+on a code-fix task with real fixes often longer than that, and exact match
+is a strict, all-or-nothing metric on top of an already-short generation
+budget. It is not evidence the fine-tune failed; **mean similarity is where
+the fine-tune's effect actually shows**: base 0.137 vs. finetuned 0.376 --
+nearly a 3x improvement, a real, substantial quality gain from fine-tuning
+on this sample.
+
+**The base model never stops on its own (`capped_rate=100%`); the
+fine-tuned and quantized models do most of the time (`33%`).** This is a
+second, independent signal that fine-tuning changed real behavior, not just
+a similarity-score artifact: the base model was never taught this task's
+turn-taking convention and just keeps generating until cut off, inflating
+its latency and cost columns for reasons that have nothing to do with
+per-token speed.
+
+**Paired comparison** (`compare_variants`, by sequence similarity):
+
+- **base → finetuned:** 10 improved, 2 regressed, 0 unchanged (of 12). The
+  fine-tune helps on the large majority of these examples.
+- **finetuned → quantized:** 6 improved, 5 regressed, 1 unchanged (of 12) --
+  roughly a wash on this metric and this sample size. This does not
+  contradict the merge-fidelity check's +0.1239 eval_loss regression;
+  sequence similarity and eval_loss are different metrics, and n=12 is too
+  small to resolve a difference this size either way. Read as: quantization
+  does not show an obvious quality cliff on mean similarity at this sample
+  size, while the more sensitive eval_loss check shows real drift. Both are
+  true at once.
+
+**Quantized is far cheaper and faster, consistent with its own throughput
+measurement**, not a separate finding: ~17.4 tok/s vs. ~1.0 tok/s effective
+throughput (output tokens per wall-clock second, including the capped-rate
+effect) translates directly into the 4.48s vs. 77.83s mean latency and the
+$0.011 vs. $0.188 cost/1k tokens. None of this is a quality claim -- it is
+what "same 16-core CPU, llama.cpp's C++ inference vs. Python-level 4-bit
+dequant" actually costs.
+
+### Memory: two instruments, and a caveat the harness's own guard can't catch
+
+Both instrument families in MEMORY_METRICS that assume a GPU
+(torch_max_memory_allocated, torch_max_memory_reserved) are meaningless
+here -- there is no CUDA context to measure. The only applicable instrument
+for a CPU-only run is process_rss:
+
+- **base, finetuned:** psutil.Process().memory_info().rss of the Windows
+  Python process running the notebook.
+- **quantized:** not recorded (peak_memory_bytes=None). llama-server runs
+  in a separate WSL2 VM; its RSS is a different OS's process, not this
+  Windows process's. Labeling it process_rss too would pass eval.py's strict
+  same-instrument check (it only compares the name, not which process or OS
+  produced the reading) while implying a precision the cross-VM reading
+  doesn't have. Recording it as unmeasured is more honest than a label
+  match that overstates comparability the harness's guard isn't designed to
+  catch.
+
+### Cost: a CPU instance-hour, substituted explicitly for the GPU default
+
+eval.DEFAULT_GPU_HOURLY_USD (0.526, AWS g4dn.xlarge, one T4) prices a
+GPU-hour. Nothing in this benchmark ran on a GPU, so pricing against it
+would be a unit mismatch dressed up as a number. This run instead prices
+against AWS c5.4xlarge, $0.68/hour on-demand, us-east-1 (checked September
+2026) -- 16 vCPU, matching this machine's 16 logical cores. Under one flat
+rate applied to all three variants (all on the same CPU, this round), cost
+is a monotone transform of throughput; the number exists for external
+comparability, not because it says something latency doesn't already say.
+
+### Q4_K_M is a mixed scheme, not uniformly 4-bit
+
+Measured from the quantizer's own log (ADR-0006): 5.08 bits per weight, not
+4. token_embd and roughly half of each block's ffn_down/attn_v are
+quantized to q6_K; the rest to q4_K.
+
+### Full provenance
+
+Recorded in `data/benchmark/benchmark_manifest.json` (gitignored like the
+rest of `data/`, per this project's standing convention for generated,
+reproducible artifacts) via `BenchmarkManifest`
+(`src/lora_bench/eval.py`), not repeated from memory here: git SHA, resolved
+`transformers` (4.57.6), `peft` (0.20.0), `bitsandbytes` (0.50.2), and
+`torch` (2.11.0+cu128) versions, `lora_bench.__version__`, the adapter path,
+both llama.cpp versions either side of the GGUF pipeline, and the data-prep
+manifest contents. `gpu_name`/`gpu_driver_version` are `None` -- accurately,
+given the section above.
+
+### The merge-fidelity result, and what it means for every quality number above
+
+scripts/verify_merge.py (ADR-0006's amendment) found real drift: the merged
+model scores 0.1239 worse (eval_loss) than the base(NF4)+adapter form it was
+merged from, measured together in one process. This is not disqualifying,
+but it means the quantized row's quality number is not a clean read of "how
+good is the fine-tuned model." It is a read of that, plus an unexplained
+~0.12 loss regression from the merge step, compounded with whatever the
+Q4_K_M quantization itself costs. The quantized row stays in the table
+below -- dropping it would hide a real, measured result -- but it carries
+this caveat explicitly rather than by implication, and the merge's
+contribution to any quality gap is not yet separated from the
+quantization's.
+
+### What would change this ADR
+
+A working GPU on this machine (driver reinstall) would let a second run
+report GPU numbers for direct comparison against this all-CPU one. Isolating
+the merge's ~0.12 loss regression from Q4_K_M's own quantization cost would
+need evaluating the unquantized merged model and the quantized GGUF against
+the same val split separately -- not done here, since this ADR's job was the
+benchmark, not a second fidelity investigation.
+
 ### ADR-0006 amendment — producing the GGUF artifact (2026-09-10)
 
 **Toolchain provenance** (ADR-0007's manifest will carry this too):

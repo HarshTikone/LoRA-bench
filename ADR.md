@@ -933,3 +933,50 @@ into WSL's native filesystem (`~/lora_bench_runs/`) first;
 `/mnt/c/Users/...` is fine for one-shot writes (that is how
 `llama-quantize`'s own output already reached disk) but not for repeated or
 performance-sensitive reads.
+
+### ADR-0006 amendment — the GPU came back; merge-fidelity re-confirmed on the full val split (2026-09-12)
+
+The RTX 5050's "Unknown"/absent-from-`Win32_VideoController` state that
+ADR-0007 documents turned out to be `CM_PROB_PHANTOM` (Device Manager Code
+45: "not connected to the computer"), not a corrupted driver -- the driver
+package itself (NVIDIA, `32.0.16.1664`, dated `8/23/2026`) was entirely
+normal. The Windows System event log showed Modern Standby with frequent
+lid-close cycles, including a 33-hour Modern-Standby sleep just before the
+GPU was found broken -- a well-known failure mode where a hybrid-graphics
+laptop's dGPU fails to re-enumerate on the PCIe bus after S0ix sleep. **A
+full cold reboot fixed it** -- `nvidia-smi` and `torch.cuda.is_available()`
+both confirm the GPU (`NVIDIA GeForce RTX 5050 Laptop GPU`, sm_120,
+bf16-capable) is usable again, on Windows and inside WSL2. No driver
+reinstall was needed or attempted.
+
+`scripts/verify_merge.py` now auto-detects CUDA and uses it (bf16 compute,
+matching the training notebook's own dtype choice) rather than always
+forcing CPU/fp32. Re-run on the **full 300-example val split** (the earlier
+CPU run used a 50-example subset for tractability):
+
+| | eval_loss | elapsed |
+|---|---:|---:|
+| base(NF4) + adapter | 0.870088 | 33.7s |
+| merged (bf16 compute) | 0.971361 | 22.5s |
+| **delta** | **+0.1013** | |
+
+This **confirms** the earlier CPU/fp32/50-example finding rather than
+changing it: real, material drift (not "a few thousandths"), now measured
+more rigorously (the full val split, at the GPU's native bf16 precision
+instead of a CPU-forced fp32 substitution). The magnitude moved slightly
+(+0.1013 vs. the earlier +0.1239) -- expected, given both the larger sample
+and the different compute precision -- but the conclusion is the same: the
+merge changes the model's behavior, and every quality number downstream of
+it (GGUF conversion, Q4_K_M quantization, the benchmark's quantized row)
+still carries this as a real, documented caveat, not a hypothetical one.
+
+Note `base(NF4)+adapter`'s 0.870088 sits close to ADR-0006's original
+0.8702 (measured under `transformers` 5.16.1, batch 1, GPU) -- closer than
+the CPU run's 0.970989 was. That is not evidence the two are now
+comparable; it means this run's conditions (GPU, native precision, batch 1)
+happen to resemble the original run's conditions more closely than the
+CPU/fp32 substitution did. The rule stands: never table this against
+0.8702 directly, since the `transformers` version still differs (4.57.6
+vs. 5.16.1) and this script's whole purpose is to avoid that exact
+comparison by measuring both current forms of the model against each other
+instead.

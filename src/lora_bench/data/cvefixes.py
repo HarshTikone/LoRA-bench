@@ -294,6 +294,24 @@ def to_chat_messages(example: FixDiffExample) -> list[dict[str, str]]:
     ]
 
 
+def to_prompt_messages(example: FixDiffExample) -> list[dict[str, str]]:
+    """Render one example as the inference-time prompt: the user turn only.
+
+    Single source of truth for what the model is asked at benchmark/generation
+    time, the same role to_chat_messages plays for training. Before this
+    existed, the notebook built this slice inline as
+    ``to_chat_messages(example)[:1]`` -- a second, unversioned definition of
+    "what the model sees at inference time" living in a cell that cannot be
+    unit-tested, in a repo where to_chat_messages was extracted precisely so
+    prompt shape has exactly one definition.
+
+    See test_prompt_is_a_training_prefix in test_cvefixes.py: what this
+    renders (plus the tokenizer's generation prompt) must be a genuine prefix
+    of what to_chat_messages renders for training.
+    """
+    return to_chat_messages(example)[:1]
+
+
 def build_dataset(
     raw_records: Iterable[dict], cfg: DataConfig
 ) -> tuple[list[FixDiffExample], Counter]:

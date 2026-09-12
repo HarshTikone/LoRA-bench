@@ -1,10 +1,10 @@
 """Unit tests for the CVEfixes data-prep pipeline.
 
-All tests run against the bundled sample (src/lora_bench/data/sample_records.json,
+Most tests run against the bundled sample (src/lora_bench/data/sample_records.json,
 loaded via _load_fixture_records) or synthetic in-memory records — no network
-access, per pyproject.toml's `-m "not network"` default (the `network` marker
-is reserved for a live-HF-Hub test we don't have; manual verification against
-the real dataset is documented in ADR.md instead).
+access, per pyproject.toml's `-m "not network"` default. One test is marked
+`network`: it needs the real tokenizer's chat template to check that the
+inference prompt is a genuine prefix of the training rendering.
 """
 
 import json
@@ -30,6 +30,7 @@ from lora_bench.data.cvefixes import (
     split_examples,
     to_chat_messages,
     to_example,
+    to_prompt_messages,
     write_jsonl,
 )
 from lora_bench.data.schema import FixDiffExample
@@ -370,6 +371,51 @@ def test_to_chat_messages_shape_and_content():
     # the prompt -- this is what training will teach the model to produce
     assert messages[1]["content"] == ex.output
     assert ex.output not in messages[0]["content"]
+
+
+def test_to_prompt_messages_is_the_user_turn_only():
+    cfg = DataConfig()
+    cleaned, reason = clean_record(make_raw(language="Python"), cfg)
+    assert reason is None
+    ex = to_example(cleaned)
+
+    assert to_prompt_messages(ex) == to_chat_messages(ex)[:1]
+    assert to_prompt_messages(ex) == [
+        {"role": "user", "content": f"{ex.instruction}\n\n{ex.input}"}
+    ]
+    # no assistant turn -- this is what gets asked, not what gets taught
+    assert all(m["role"] != "assistant" for m in to_prompt_messages(ex))
+
+
+@pytest.mark.network
+def test_prompt_is_a_training_prefix():
+    """What the model is asked at benchmark time must be a genuine prefix of
+    what it was trained on.
+
+    Before to_prompt_messages existed, the notebook built this slice inline
+    (to_chat_messages(example)[:1]) in a cell that cannot be unit-tested. This
+    is the invariant that slice was supposed to preserve: render the full
+    training conversation and the inference-only prompt with the SAME
+    tokenizer and chat template, and the training rendering must start with
+    the inference rendering plus the generation prompt -- i.e. everything the
+    model is asked at benchmark time is exactly what it saw at training time,
+    with nothing added, removed, or reordered in between.
+    """
+    from transformers import AutoTokenizer
+
+    from lora_bench.config import Config
+
+    cfg = DataConfig()
+    cleaned, reason = clean_record(make_raw(language="Python"), cfg)
+    assert reason is None
+    ex = to_example(cleaned)
+
+    tokenizer = AutoTokenizer.from_pretrained(Config().model.base_model)
+    training_text = tokenizer.apply_chat_template(to_chat_messages(ex), tokenize=False)
+    inference_text = tokenizer.apply_chat_template(
+        to_prompt_messages(ex), tokenize=False, add_generation_prompt=True
+    )
+    assert training_text.startswith(inference_text)
 
 
 # --- split_examples ---------------------------------------------------------

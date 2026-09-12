@@ -603,3 +603,48 @@ it claims only that a merge was performed. See ADR-0007 for how the check
 must now be run (both models measured under one `transformers` version,
 rather than against this ADR's historical 0.8702).
 
+### ADR-0006 amendment — Q4_K_M artifact produced (2026-09-12)
+
+**Measured, from the quantizer's own output — not estimated:**
+
+| | |
+|---|---|
+| F16 GGUF | 2944.68 MiB (16.00 BPW), 3,093,668,864 bytes on disk |
+| Q4_K_M GGUF | 934.69 MiB (5.08 BPW), 986,048,000 bytes on disk |
+| Compression | **3.14x** smaller |
+| Quantize time | 150.1 s, 16 threads |
+| Tensors | 338/338 (141 f32 passed through, 197 f16 quantized) |
+
+Q4_K_M is a mixed scheme, visible in the log and worth stating because "4-bit"
+alone is misleading: `token_embd` and roughly half of each block's
+`ffn_down`/`attn_v` went to **q6_K**, the rest to **q4_K**. The effective rate
+is 5.08 bits per weight, not 4.
+
+**Toolchain provenance (for ADR-0007's manifest):**
+
+- Converter: llama.cpp `434ddbbc0e30522e897670681e503b797c12b7c1`,
+  `convert_hf_to_gguf.py --outtype f16`
+- Quantizer: llama.cpp release **b10883**, commit `91f6a6cf3`, version
+  0.4.0-dev, prebuilt `ubuntu-x64`, CPU backend `libggml-cpu-alderlake.so`
+- **Two different llama.cpp versions sit either side of this pipeline.** That
+  is an artifact of how it was produced, not a decision; record both rather
+  than implying one.
+
+**Where it ran, and why that is not incidental.** Quantization was performed
+in **WSL2 (Ubuntu)**, not native Windows. Windows 11 Home has **Smart App
+Control enforced** (`VerifiedAndReputablePolicyState = 1`), which blocks
+llama.cpp's unsigned binaries: eight CodeIntegrity Event 3077 entries record
+`llama-quantize.exe` failing to load `llama.dll` against the code-integrity
+policy, identically for the CUDA and CPU builds. SAC can only be disabled
+permanently (re-enabling requires reinstalling Windows), so WSL2 was taken
+instead. Ubuntu's WSL image also ships without `libgomp1`, which llama.cpp
+links for OpenMP; installing it was the only other prerequisite.
+
+Anyone reproducing this on Windows 11 Home will hit the same wall. It belongs
+in the README's setup notes, not only here.
+
+**Merge-fidelity check: STILL PENDING.** The Q4_K_M artifact now exists, and
+it was produced from a merged model whose fidelity has not been verified. This
+ADR continues to claim only that a merge was performed. Until the check runs,
+no quality number derived from this artifact can be attributed to the
+fine-tuned model rather than to the merge.

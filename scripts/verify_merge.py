@@ -15,16 +15,17 @@ loss-computation code are not comparable just because both are called
 whatever transformers version is actually installed, and diffs them against
 each other.
 
-**Compute dtype is float32 for both models, not the fp16 the base model was
-serialized at.** fp16 matmul on a CPU with no fast vectorized half-precision
-path is 10x+ slower than fp32 (measured directly: a 320-token forward pass
-took ~6s at fp32 vs. did not finish in 120s at fp16). Since there is no CUDA
-in this venv, both models run their arithmetic at fp32. This does not weaken
-the check: the merged model's *weights* stay exactly what Step 4 wrote
-(fp16-precision values, upcast to fp32 only for the forward pass), and the
-base+adapter path still dequantizes NF4 the same way training did. fp32
-compute changes numeric noise, identically, on both sides -- it does not
-change which weights are being compared.
+**Device and compute dtype auto-detect, and both models get the same
+choice.** With CUDA available, both run at bf16 (matching the training
+notebook's own `torch.bfloat16 if torch.cuda.is_bf16_supported() else
+torch.float16` choice) on the GPU. Without CUDA, both fall back to fp32 on
+CPU: fp16 matmul on a CPU with no fast vectorized half-precision path is
+10x+ slower than fp32 (measured directly: a 320-token forward pass took ~6s
+at fp32 vs. did not finish in 120s at fp16). Either way this does not weaken
+the check: the merged model's *weights* stay exactly what Step 4 wrote, and
+the base+adapter path still dequantizes NF4 the same way training did.
+Compute dtype/device changes numeric noise, identically, on both sides --
+it does not change which weights are being compared.
 
 torch/peft/transformers/datasets are imported inside main() so this module
 stays importable (and its CLI testable) in a plain CPU environment without
@@ -90,6 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--out-json", type=Path, default=None, help="write the comparison JSON here"
     )
+    parser.add_argument(
+        "--device",
+        default=None,
+        help="device for both models (default: cuda if available, else cpu)",
+    )
     return parser
 
 
@@ -144,6 +150,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg = load_config(str(args.config))
     max_seq_len = cfg.model.max_seq_len
 
+    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    if device == "cuda":
+        # Matches the training notebook's own dtype choice.
+        compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    else:
+        # fp16 matmul on CPU has no fast vectorized path; fp32 is what makes
+        # this tractable at all without CUDA.
+        compute_dtype = torch.float32
+    print(f"device: {device}  compute dtype: {compute_dtype}")
+
     tokenizer = AutoTokenizer.from_pretrained(base_model)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -191,10 +207,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         load_in_4bit=True,
         bnb_4bit_quant_type="nf4",
         bnb_4bit_use_double_quant=True,
-        bnb_4bit_compute_dtype=torch.float32,
+        bnb_4bit_compute_dtype=compute_dtype,
     )
     base = AutoModelForCausalLM.from_pretrained(
-        base_model, quantization_config=bnb_config, device_map="cpu"
+        base_model, quantization_config=bnb_config, device_map=device
     )
     assert getattr(base, "is_loaded_in_4bit", False), "base model did not load in 4-bit"
     adapter_model = PeftModel.from_pretrained(base, str(args.adapter))
@@ -203,12 +219,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     import gc
 
     gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
 
-    print(f"\nloading merged model (fp32 compute): {args.merged}")
-    merged_model = AutoModelForCausalLM.from_pretrained(str(args.merged), torch_dtype=torch.float32)
-    merged_result = evaluate(merged_model, "merged_fp16 (fp32 compute)")
+    print(f"\nloading merged model ({compute_dtype} compute): {args.merged}")
+    merged_model = AutoModelForCausalLM.from_pretrained(
+        str(args.merged), torch_dtype=compute_dtype
+    ).to(device)
+    merged_result = evaluate(merged_model, f"merged_fp16 ({compute_dtype} compute)")
     del merged_model
     gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
 
     import transformers
 
@@ -220,7 +242,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "transformers_version": transformers.__version__,
         "eval_batch_size": args.eval_batch_size,
         "val_examples_evaluated": len(val_ds),
-        "compute_dtype": "float32",
+        "device": device,
+        "compute_dtype": str(compute_dtype),
         "base_adapter_elapsed_seconds": base_result["elapsed_seconds"],
         "merged_elapsed_seconds": merged_result["elapsed_seconds"],
     }

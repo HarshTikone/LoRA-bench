@@ -28,6 +28,12 @@ def test_parser_defaults():
     assert args.limit is None  # full val split by default
     assert args.config == Path("configs/default.yaml")
     assert args.val_path == Path("data/processed/val.jsonl")
+    assert args.device is None  # auto-detect: cuda if available, else cpu
+
+
+def test_device_is_settable():
+    args = build_parser().parse_args(["--adapter", "a", "--merged", "m", "--device", "cpu"])
+    assert args.device == "cpu"
 
 
 def test_limit_and_out_json_are_settable():

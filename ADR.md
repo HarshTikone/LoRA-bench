@@ -546,3 +546,60 @@ hardware the benchmark's cost column prices.
 **Revisit if:** a probe at r=64 continues the downward trend (the swept range
 was too narrow); or a sweep over `target_modules`/dropout — neither of which
 was varied here — moves validation loss more than rank did.
+
+### ADR-0006 amendment — producing the GGUF artifact (2026-09-10)
+
+**Toolchain provenance** (ADR-0007's manifest will carry this too):
+
+- llama.cpp checkout `434ddbbc0e30522e897670681e503b797c12b7c1`,
+  cloned to `C:\Users\harsh\llama.cpp`.
+- `convert_hf_to_gguf.py` from that checkout, `--outtype f16`.
+- Merge produced by `scripts/merge_adapter.py` on **CPU** at fp16.
+- F16 GGUF: **3.09 GB**.
+
+**Correction to a claim this ADR should not repeat.** An earlier draft of the
+Day 3 reasoning said `llama-cpp-python` "ships prebuilt wheels and has no
+runtime beyond itself." Both halves are wrong for this project:
+
+- PyPI's default index for 0.3.35 (2026-08-17) carries only a source
+  distribution, and the `cu128` extra index did not resolve a wheel for this
+  Python/platform combination. Building the sdist needs CMake + MSVC, which
+  this machine does not have.
+- The tooling that *produces* the artifact — `convert_hf_to_gguf.py` and
+  `llama-quantize` — lives in the llama.cpp repository, not in the Python
+  package. "No runtime beyond itself" is true for serving and false for
+  producing.
+
+**Cross-version tokenizer footgun (found the hard way).** The merge and the
+GGUF conversion run under different major versions of `transformers` **by
+construction**: llama.cpp's `requirements-convert_hf_to_gguf.txt` pins
+`transformers==4.57.6`, while training ran on 5.16.1. transformers 5 saves
+special tokens under `extra_special_tokens` as a **list**; 4.x expects that
+key to be a **dict** and fails with
+`AttributeError: 'list' object has no attribute 'keys'`.
+
+The base model's original `tokenizer_config.json` uses
+`additional_special_tokens`, which is list-typed and understood by both.
+`scripts/merge_adapter.py` now performs that rename automatically after
+saving the tokenizer (`normalize_tokenizer_config`, five unit tests). The
+change is metadata-only: no weights, vocab or merges are touched. Recorded
+here because the first conversion needed the edit by hand, and a future
+re-run should not have to rediscover it.
+
+**Side effect worth flagging:** installing llama.cpp's converter requirements
+into the shared venv downgraded `transformers` 5.16.1 → 4.57.6 (and `numpy`
+2.4.6 → 2.2.6, plus `tokenizers` and `huggingface-hub`). The test suite still
+passes, but **the environment that produced this ADR's numbers no longer
+exists in that venv.** Any re-measurement must state its `transformers`
+version, for the same reason this ADR already warns about eval batch size:
+two numbers produced under different loss-computation code are not
+comparable just because they are both called "eval loss."
+
+**Merge-fidelity check: PENDING.** The verification this ADR calls for —
+confirming the NF4-trained adapter survives merging into a true fp16 base —
+has **not** been run. The GGUF was produced without it. Until it is, this
+ADR does not claim the quantized artifact is the model that was fine-tuned;
+it claims only that a merge was performed. See ADR-0007 for how the check
+must now be run (both models measured under one `transformers` version,
+rather than against this ADR's historical 0.8702).
+

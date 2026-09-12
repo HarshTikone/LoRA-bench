@@ -648,3 +648,42 @@ it was produced from a merged model whose fidelity has not been verified. This
 ADR continues to claim only that a merge was performed. Until the check runs,
 no quality number derived from this artifact can be attributed to the
 fine-tuned model rather than to the merge.
+
+### ADR-0006 amendment — merge-fidelity check: real drift, not noise (2026-09-11)
+
+`scripts/verify_merge.py` measured base(NF4)+adapter and the merged model
+against each other, in one process, under one `transformers` version
+(4.57.6) -- never against this ADR's historical 0.8702, which was measured
+under 5.16.1 and is not comparable for the same reason eval batch size
+isn't. 50-example deterministic subset of `val.jsonl`, batch size 1, both
+models at float32 compute (no CUDA in this venv; fp16 CPU matmul has no
+fast vectorized path and is 10x+ slower -- see the script's own docstring):
+
+| | eval_loss | elapsed |
+|---|---:|---:|
+| base(NF4) + adapter | 0.970989 | 1796.1s |
+| merged (fp16 weights, fp32 compute) | 1.094882 | 291.5s |
+| **delta** | **+0.1239** | |
+
+This is not "a few thousandths" -- it is real, measurable drift: the merged
+model scores materially *worse* than the NF4+adapter form it was merged
+from. The mechanism the merge script's own docstring warned about is
+confirmed, not just theoretical: the adapter was trained against
+NF4-*dequantized* weights, and merging into a true fp16 base is different
+arithmetic that this project's own numbers now show changes behavior.
+
+**Consequence for anything downstream of this merge** (the GGUF conversion,
+the Q4_K_M quantization, any benchmark row scored against either artifact):
+those numbers are not a clean read of "the fine-tuned model's quality." They
+are a read of "the fine-tuned model's quality, plus an unexplained ~0.12
+loss regression from merging." ADR-0007's benchmark methodology must state
+this plainly rather than let a quantized-row number imply a fidelity this
+ADR cannot support. A quality number from that pipeline is not disqualified
+from being reported -- but it is a documented caveat, not a clean
+attribution to fine-tuning.
+
+**What this does not tell us:** whether the drift is a bug (a merge step
+computing something wrong) or an inherent property of NF4-dequantized
+training producing a model that doesn't survive re-quantization at a
+different precision. Distinguishing those is future work, not blocking --
+but reporting the number without that caveat would be.

@@ -2,19 +2,23 @@
 
 A fine-tuning and inference-cost study: LoRA/QLoRA-tune a small open LLM on
 a CVE fix-diff dataset, then compare **base vs. fine-tuned vs. quantized**
-versions on quality, latency, memory, and cost per 1K tokens. Everything
-GPU-bound runs in a single free-tier Google Colab T4 session; everything
-else (data prep, config, the eval/benchmark harness) is plain, unit-tested
-Python that runs here, with no GPU.
+versions on quality, latency, memory, and cost per 1K tokens. The notebook
+is built to run standalone on a free-tier Google Colab T4 session; the
+actual Day 2/3 runs behind the numbers in this repo happened on a local
+laptop GPU instead (see ADR-0007 for what that means for the cost column).
+Everything else (data prep, config, the eval/benchmark harness) is plain,
+unit-tested Python that runs here, with no GPU.
 
-**Status:** Day 1 and the local Day 2 hardening are done. The fine-tuning
-notebook (`notebooks/finetune.ipynb`) completed its bounded two-step smoke
-test on a real Colab T4 at commit `8722bc5`, including 4-bit load, training,
-finite completion-only validation loss, adapter reload, and generation.
-The three-rank sweep and full training run are still pending, so there are
-no comparison numbers or production adapter weights yet.
-See [ROADMAP.md](ROADMAP.md) for what's next and [ADR.md](ADR.md) for why
-the model/dataset were chosen.
+**Status:** Days 1-2 are done, including a full local fine-tuning run
+(r=32/alpha=64 per ADR-0006's sweep; adapter's best validation loss 0.8702).
+Day 3 has produced a quantized artifact — GGUF conversion and Q4_K_M
+quantization both ran, with provenance recorded in ADR-0006 — but is not
+done: the benchmark harness code exists and is tested, while the notebook
+cells that actually run base/fine-tuned/quantized generation and produce
+`benchmark_records.jsonl` have not. See [ROADMAP.md](ROADMAP.md) for what's
+shipped vs. blocked and [ADR.md](ADR.md) for why the model/dataset/quant
+choices were made, including a driver-level GPU issue on this machine that
+ADR-0007 documents.
 
 This repo will not claim a comparison result until an actual Colab T4 run
 has produced it — anything reported as measured always came from a real
@@ -25,23 +29,34 @@ run, never a fabricated placeholder.
 | Piece | Runs where | Status |
 |---|---|---|
 | Data prep (CVEfixes -> instruction JSONL) | here (CPU, tested) | done (Day 1) |
-| LoRA/QLoRA fine-tune + rank sweep | Colab notebook (T4) | smoke validated; full sweep/training pending (Day 2) |
-| GGUF/AWQ quantization | Colab notebook (T4) | not started (Day 3) |
-| Eval/benchmark harness (quality/latency/memory/cost) | here (CPU, tested) + Colab (GPU run) | not started (Day 3) |
-| End-to-end notebook + report | Colab notebook (T4) | not started (Day 4) |
+| LoRA/QLoRA fine-tune + rank sweep | local (full run) | done (Day 2) — r=32, best val loss 0.8702 |
+| GGUF conversion + Q4_K_M quantization | local CPU + WSL2 (llama.cpp) | done (Day 3) — see ADR-0006 for sizes/provenance |
+| Merge-fidelity check (`scripts/verify_merge.py`) | here (CPU, tested) | done (Day 3) — see ADR-0006 for the result |
+| GPU offload / latency+cost benchmarking | local GPU | **blocked** (Day 3) — driver-level issue, see ADR-0007 |
+| Eval/benchmark harness code (quality/latency/memory/cost) | here (CPU, tested) | done (Day 3) |
+| Benchmark producer cells (actually run base/fine-tuned/quantized) | local CPU (notebook) | in progress (Day 3) |
+| End-to-end notebook + report | local | not started (Day 4) |
 
 ## Repo layout
 
 ```
 src/lora_bench/
-  config.py          # typed, validated YAML config (data/model/lora sections)
+  config.py          # typed, validated YAML config (data/model/lora/eval/quant sections)
+  eval.py            # benchmark harness: scoring, bootstrap CIs, comparison, markdown table (CPU, tested)
   data/
     schema.py         # FixDiffExample record shape
     cvefixes.py        # CVEfixes -> instruction-tuning JSONL pipeline
     sample_records.json  # bundled --dry-run/test sample (real package data, not a tests/ path)
+scripts/
+  merge_adapter.py    # merge a trained LoRA adapter into an fp16 base model (CPU), for GGUF conversion
+  verify_merge.py     # merge-fidelity check: base+adapter vs. merged model, one process, one transformers version
+  scan_dataset.py      # dataset diagnostics
+  token_budget.py      # checks example token lengths against model.max_seq_len
 configs/default.yaml  # the config values actually used by a run
-tests/                 # unit tests (no network — see "Tests" below)
-notebooks/finetune.ipynb  # Day 2: data prep + LoRA/QLoRA fine-tune + rank sweep (Colab T4)
+tests/                 # unit tests (no network by default — see "Tests" below)
+notebooks/
+  finetune.ipynb      # Day 2/3: data prep + LoRA/QLoRA fine-tune + rank sweep, + benchmark producer cells
+  README.md            # what's in the notebook, and what runs outside it instead
 ADR.md                 # dated decisions that specialize the default stack, and why
 ROADMAP.md             # day-by-day scope, so later days don't creep into each other
 ```
@@ -135,6 +150,45 @@ Full-mode artifacts add all three probe results, the selected winner,
 three-epoch trainer history, fresh-base reload evidence, and SHA-256 hashes
 for every staged payload file (excluding the checksum manifest itself).
 
+## Quantizing to GGUF (local, and a Windows 11 Home wall you will hit)
+
+`scripts/merge_adapter.py` merges the trained adapter into an fp16 base
+model on CPU; llama.cpp's `convert_hf_to_gguf.py` then converts that to GGUF,
+and `llama-quantize` produces the Q4_K_M artifact. See ADR-0006 for exact
+commands and versions.
+
+**If you are on Windows 11 Home with Smart App Control enabled, llama.cpp's
+prebuilt binaries will not run natively** — SAC's code-integrity policy
+blocks their unsigned executables (`llama-quantize.exe` fails to load
+`llama.dll`, identically for the CUDA and CPU builds; Windows Event Viewer's
+CodeIntegrity log shows Event 3077 for each). SAC can only be turned off
+permanently — re-enabling it requires reinstalling Windows — so this project
+did not disable it. Run llama.cpp's tooling from **WSL2** instead:
+
+```bash
+wsl --install                 # if you don't have a WSL2 distro yet
+wsl sudo apt-get install -y libgomp1   # llama.cpp links OpenMP; Ubuntu's WSL image ships without it
+```
+
+Then fetch a prebuilt release from llama.cpp's GitHub releases (the
+`ubuntu-x64` asset for CPU-only work, or a CUDA build if your GPU driver is
+actually functional — see ADR-0007 for why this project's GPU offload
+attempt stopped short of that) and run `llama-quantize`/`llama-cli` from
+there, pointing at paths under `/mnt/c/...`.
+
+Before running the converted model on *anything* downstream (benchmarking,
+serving), run the merge-fidelity check:
+
+```bash
+.venv/Scripts/python scripts/verify_merge.py \
+  --adapter <adapter dir> --merged <merged fp16 dir> --limit 50
+```
+
+It loads base(4-bit)+adapter and the merged model in one process and diffs
+their eval loss against each other — never against a number recorded under a
+different `transformers` version (see ADR-0006's tokenizer/version notes for
+why that comparison would be meaningless).
+
 ## Tests
 
 ```bash
@@ -142,10 +196,12 @@ for every staged payload file (excluding the checksum manifest itself).
 ```
 
 All tests run against fixtures or synthetic data — none hit the network,
-so they run the same here, in CI, or on a laptop with no internet. (A
-`network` pytest marker is reserved for any future test that deliberately
-hits a live service; the default `-m "not network"` in `pyproject.toml`
-skips those.)
+so they run the same here, in CI, or on a laptop with no internet. A
+`network` pytest marker is reserved for tests that deliberately hit a live
+service (currently one: `test_prompt_is_a_training_prefix`, which needs the
+real tokenizer's chat template); the default `-m "not network"` in
+`pyproject.toml` skips those. Run them explicitly with
+`.venv/Scripts/python -m pytest -m network`.
 
 ## Dataset
 

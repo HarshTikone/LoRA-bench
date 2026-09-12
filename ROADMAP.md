@@ -75,12 +75,36 @@ instead of an implicit boundary.
   selection rule, three-epoch metrics/history, fresh 4-bit reload evidence,
   and per-payload SHA-256 checksums in the private full-training ZIP.
 
-- [ ] **Day 3 — Quantization + benchmark harness.**
-  Quantize the fine-tuned model to GGUF or AWQ (ADR entry for whichever is
-  picked); repo-side (non-GPU, testable) eval/benchmark harness code:
-  quality metric, latency, memory footprint, cost-per-1K-tokens, run against
-  base/fine-tuned/quantized side by side. Harness code and its unit tests
-  run here; the actual quantized-model benchmarking run happens in Colab.
+- [~] **Day 3 — Quantization + benchmark harness. Partially shipped; blocked on real hardware.**
+  Shipped: `src/lora_bench/eval.py` (the repo-side, non-GPU benchmark
+  harness — scoring, bootstrap CIs, paired comparison, markdown rendering,
+  fully unit-tested); `scripts/merge_adapter.py` (merges the trained
+  adapter into an fp16 base on CPU, with an automatic tokenizer-schema fix
+  for the transformers 5-vs-4 gap between the merge and the GGUF
+  converter); `scripts/verify_merge.py` (the merge-fidelity check ADR-0006
+  calls for — base+adapter vs. merged model, measured together, one
+  `transformers` version, never against a historical number); GGUF
+  conversion and Q4_K_M quantization, both actually run, with sizes and
+  toolchain provenance in ADR-0006; `to_prompt_messages`, extracted so the
+  inference-time prompt has the same single, tested definition training
+  does.
+
+  **Found the hard way:** llama.cpp's Windows binaries are blocked outright
+  by Smart App Control on this Windows 11 Home machine (CodeIntegrity Event
+  3077, identical failure on the CUDA and CPU builds) — quantization runs in
+  WSL2 instead. Separately, this laptop's NVIDIA GPU driver is not
+  functioning at the Windows OS level (Device Manager shows the RTX 5050
+  Laptop GPU with status "Unknown", absent from the active display-driver
+  list entirely) — a problem below WSL2, CUDA, or llama.cpp, that a WSL VM
+  restart did not fix. See ADR-0007 for what that means for the benchmark's
+  latency/cost columns.
+
+  **What did not ship:** the notebook cells that actually run
+  base/fine-tuned/quantized generation over `test.jsonl` and write
+  `benchmark_records.jsonl`, and ADR-0007 itself. Quality and size numbers
+  for the quantized artifact can still be reported honestly; latency,
+  throughput, and cost cannot, on this hardware, and are recorded as `n/a`
+  rather than guessed or borrowed from a different machine.
 
 - [ ] **Day 4 — Wire the full pipeline + report.**
   One Colab notebook that runs data prep -> fine-tune -> quantize ->

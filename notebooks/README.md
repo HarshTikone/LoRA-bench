@@ -9,7 +9,16 @@ sweep and three-epoch training run are still pending. The committed
 only that value to `"full"` in a fresh runtime for the reviewed Day 2 run
 (see the notebook's own "Before you start"/"Next" sections).
 
-Day 3 will extend this same notebook with quantization + benchmark cells
-rather than adding a second notebook, so the eventual deliverable is one
-notebook running the full `data prep -> fine-tune -> quantize -> benchmark
--> report` pipeline per the project brief, not several disconnected ones.
+Day 3 replaced the smoke-only flow above with a resumable full training run
+(the notebook now completes the three-epoch fine-tune and saves
+`lora_bench_adapter/`, r=32/alpha=64 per ADR-0006's sweep) and extracted
+`to_prompt_messages(FixDiffExample)` alongside `to_chat_messages` so the
+inference-time prompt has the same single, tested definition training does.
+GGUF conversion, quantization, and the merge-fidelity check
+(`scripts/merge_adapter.py`, `scripts/verify_merge.py`) run outside this
+notebook — see the README's setup notes for why (Smart App Control blocks
+llama.cpp's Windows binaries; that tooling runs in WSL2 instead) and ADR-0006
+for the produced artifacts. The benchmark producer cells (quality/latency/
+memory/cost across base/fine-tuned/quantized) are the remaining piece of the
+`data prep -> fine-tune -> quantize -> benchmark -> report` pipeline this
+notebook is meant to run end to end.

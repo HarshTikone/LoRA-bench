@@ -39,6 +39,9 @@ __all__ = [
     "DEFAULT_FAILURE_SIMILARITY_THRESHOLD",
     "MEMORY_METRICS",
     "BenchmarkRecord",
+    "BenchmarkManifest",
+    "write_benchmark_manifest",
+    "read_benchmark_manifest",
     "percentile",
     "normalize_code",
     "extract_code",
@@ -241,6 +244,117 @@ class BenchmarkRecord:
         if required:
             raise ValueError(f"missing required field(s): {required}")
         return cls(**d)
+
+
+@dataclass
+class BenchmarkManifest:
+    """Full provenance for one benchmark run.
+
+    A comparison table is only as trustworthy as the ability to say exactly
+    what produced it. This is deliberately verbose: every field here answers
+    a "wait, which version/hardware/subset was this?" question ADR-0007
+    would otherwise have to answer in prose, per record.
+
+    Kept torch/transformers-free like the rest of this module -- the
+    notebook (which has those libraries loaded) reads their version strings
+    and passes them in as plain strings, so this stays importable and
+    testable without any of them installed.
+    """
+
+    git_sha: str
+    lora_bench_version: str
+    base_model: str
+    base_model_revision: str | None
+    adapter_path: str
+    quant_level: str
+    gguf_converter_commit: str
+    gguf_quantizer_version: str
+    gpu_name: str | None
+    gpu_driver_version: str | None
+    transformers_version: str
+    peft_version: str
+    bitsandbytes_version: str
+    torch_version: str
+    split: str
+    subset_size: int
+    max_new_tokens: int
+    greedy: bool
+    data_prep_manifest: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        required_strings = (
+            "git_sha",
+            "lora_bench_version",
+            "base_model",
+            "adapter_path",
+            "quant_level",
+            "gguf_converter_commit",
+            "gguf_quantizer_version",
+            "transformers_version",
+            "peft_version",
+            "bitsandbytes_version",
+            "torch_version",
+            "split",
+        )
+        for name in required_strings:
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string, got {value!r}")
+        for name in ("base_model_revision", "gpu_name", "gpu_driver_version"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be a non-empty string or None, got {value!r}")
+        if self.split not in ("train", "val", "test"):
+            raise ValueError(f"split must be one of train/val/test, got {self.split!r}")
+        for name in ("subset_size", "max_new_tokens"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        if not isinstance(self.greedy, bool):
+            raise ValueError(f"greedy must be a bool, got {self.greedy!r}")
+        if not isinstance(self.data_prep_manifest, dict):
+            raise ValueError(
+                f"data_prep_manifest must be a dict, got {type(self.data_prep_manifest).__name__}"
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: Any) -> BenchmarkManifest:
+        if not isinstance(d, dict):
+            raise ValueError(f"manifest must be a JSON object, got {type(d).__name__}")
+        fields = {f.name: f for f in dataclasses.fields(cls)}
+        unknown = sorted(set(d) - set(fields))
+        if unknown:
+            raise ValueError(f"unknown field(s): {unknown}")
+        required = sorted(
+            name
+            for name, f in fields.items()
+            if f.default is dataclasses.MISSING
+            and f.default_factory is dataclasses.MISSING  # type: ignore[misc]
+            and name not in d
+        )
+        if required:
+            raise ValueError(f"missing required field(s): {required}")
+        return cls(**d)
+
+
+def write_benchmark_manifest(path: str | Path, manifest: BenchmarkManifest) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(manifest.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return path
+
+
+def read_benchmark_manifest(path: str | Path) -> BenchmarkManifest:
+    path = Path(path)
+    try:
+        return BenchmarkManifest.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
 
 
 def latency_stats(latencies: Sequence[float]) -> dict[str, float]:

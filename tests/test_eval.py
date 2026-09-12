@@ -13,6 +13,7 @@ import pytest
 from lora_bench.eval import (
     DEFAULT_FAILURE_SIMILARITY_THRESHOLD,
     VARIANTS,
+    BenchmarkManifest,
     BenchmarkRecord,
     bootstrap_ci,
     compare_variants,
@@ -23,6 +24,7 @@ from lora_bench.eval import (
     normalize_code,
     percentile,
     read_benchmark_jsonl,
+    read_benchmark_manifest,
     regressions,
     render_markdown_table,
     sequence_similarity,
@@ -30,6 +32,7 @@ from lora_bench.eval import (
     summarize_variant,
     validate_comparable,
     write_benchmark_jsonl,
+    write_benchmark_manifest,
 )
 
 
@@ -170,6 +173,91 @@ def test_read_names_file_and_line_number_on_bad_record(tmp_path):
     )
     with pytest.raises(ValueError, match=r"records\.jsonl:2"):
         read_benchmark_jsonl(path)
+
+
+# -------------------------------------------------------------- manifest
+
+
+def make_manifest(**overrides):
+    base = dict(
+        git_sha="deadbeef",
+        lora_bench_version="0.1.0",
+        base_model="Qwen/Qwen2.5-Coder-1.5B-Instruct",
+        base_model_revision="2e1fd397ee46e1388853d2af2c993145b0f1098a",
+        adapter_path=r"C:\Users\harsh\lora_bench_runs\lora_bench_adapter",
+        quant_level="Q4_K_M",
+        gguf_converter_commit="434ddbbc0e30522e897670681e503b797c12b7c1",
+        gguf_quantizer_version="b10883/91f6a6cf3",
+        gpu_name=None,
+        gpu_driver_version=None,
+        transformers_version="4.57.6",
+        peft_version="0.14.0",
+        bitsandbytes_version="0.50.2",
+        torch_version="2.11.0+cu128",
+        split="test",
+        subset_size=50,
+        max_new_tokens=300,
+        greedy=True,
+        data_prep_manifest={"dataset_revision": "abc123"},
+    )
+    base.update(overrides)
+    return BenchmarkManifest(**base)
+
+
+def test_manifest_rejects_blank_required_string():
+    with pytest.raises(ValueError, match="git_sha"):
+        make_manifest(git_sha="")
+
+
+def test_manifest_allows_gpu_fields_to_be_none():
+    manifest = make_manifest(gpu_name=None, gpu_driver_version=None)
+    assert manifest.gpu_name is None
+    assert manifest.gpu_driver_version is None
+
+
+def test_manifest_rejects_blank_gpu_name_but_allows_none():
+    with pytest.raises(ValueError, match="gpu_name"):
+        make_manifest(gpu_name="   ")
+    make_manifest(gpu_name="NVIDIA GeForce RTX 5050 Laptop GPU")
+
+
+def test_manifest_rejects_bad_split():
+    with pytest.raises(ValueError, match="split must be one of"):
+        make_manifest(split="all")
+
+
+def test_manifest_rejects_non_positive_subset_size():
+    with pytest.raises(ValueError, match="subset_size"):
+        make_manifest(subset_size=0)
+
+
+def test_manifest_from_dict_rejects_unknown_key():
+    payload = make_manifest().to_dict() | {"surprise": 1}
+    with pytest.raises(ValueError, match="unknown field"):
+        BenchmarkManifest.from_dict(payload)
+
+
+def test_manifest_from_dict_names_missing_required_fields():
+    payload = make_manifest().to_dict()
+    del payload["git_sha"]
+    with pytest.raises(ValueError, match="missing required field"):
+        BenchmarkManifest.from_dict(payload)
+
+
+def test_manifest_roundtrips_through_json(tmp_path):
+    path = tmp_path / "nested" / "benchmark_manifest.json"
+    written = write_benchmark_manifest(path, make_manifest())
+    assert written.exists()  # parent directory created
+    loaded = read_benchmark_manifest(path)
+    assert loaded == make_manifest()
+    assert loaded.gpu_name is None
+
+
+def test_manifest_read_names_the_file_on_error(tmp_path):
+    path = tmp_path / "benchmark_manifest.json"
+    path.write_text(json.dumps({"nope": 1}), encoding="utf-8")
+    with pytest.raises(ValueError, match="benchmark_manifest.json"):
+        read_benchmark_manifest(path)
 
 
 # --------------------------------------------------------------- summaries

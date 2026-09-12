@@ -40,6 +40,42 @@ Either outcome is publishable. Not measuring it is not.
 """
 
 
+def normalize_tokenizer_config(out_dir: Path) -> bool:
+    """Make the saved tokenizer_config.json readable by transformers 4.x.
+
+    transformers 5.x writes special tokens under ``extra_special_tokens``.
+    In 4.x that key is a *dict*, so a 5.x-written **list** makes 4.x code
+    fail with ``AttributeError: 'list' object has no attribute 'keys'``.
+
+    This matters because llama.cpp's own
+    ``requirements-convert_hf_to_gguf.txt`` pins ``transformers==4.57.6`` --
+    so the merge and the GGUF conversion are, by construction, run under
+    different major versions of the library. The base model's original
+    config uses ``additional_special_tokens``, which is list-typed and
+    understood by both.
+
+    Renaming is metadata-only: no weights, no vocab, no merges are touched.
+    Returns True when a rename happened.
+    """
+    config_path = out_dir / "tokenizer_config.json"
+    if not config_path.exists():
+        return False
+    with config_path.open("r", encoding="utf-8") as f:
+        config = json.load(f)
+    extra = config.get("extra_special_tokens")
+    if not isinstance(extra, list):
+        return False
+    if "additional_special_tokens" in config:
+        # Both present: the list-typed one already exists, so just drop the
+        # 5.x-only key rather than clobbering it.
+        config.pop("extra_special_tokens")
+    else:
+        config["additional_special_tokens"] = config.pop("extra_special_tokens")
+    with config_path.open("w", encoding="utf-8") as f:
+        json.dump(config, f, ensure_ascii=False, indent=2)
+    return True
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m scripts.merge_adapter",
@@ -114,6 +150,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     # benchmark prompt identical across variants.
     tokenizer_source = args.adapter if (args.adapter / "tokenizer.json").exists() else base_model
     AutoTokenizer.from_pretrained(str(tokenizer_source)).save_pretrained(args.out_dir)
+
+    if normalize_tokenizer_config(args.out_dir):
+        print(
+            "tokenizer_config.json: renamed extra_special_tokens -> "
+            "additional_special_tokens for transformers 4.x compatibility "
+            "(convert_hf_to_gguf.py pins 4.57.6). Metadata only."
+        )
 
     total = sum(p.numel() for p in merged.parameters())
     print(f"\nmerged model written to {args.out_dir} ({total / 1e9:.2f}B params)")

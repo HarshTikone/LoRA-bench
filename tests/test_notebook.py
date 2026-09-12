@@ -123,27 +123,56 @@ def test_notebook_installs_and_runs_repo_code_with_the_active_kernel():
     assert "!{sys.executable} -m lora_bench.data.cvefixes" in source
 
 
-def test_artifact_download_is_the_final_notebook_action():
+def _cell_sources(notebook):
+    return ["".join(cell["source"]) for cell in notebook["cells"]]
+
+
+def test_training_artifact_download_happens_before_the_benchmark_section():
+    """Day 2's contract, scoped to Day 2: the training-artifact zip still
+    gets packaged, and still before Day 3's benchmark section begins -- it
+    is no longer the notebook's final action now that Day 3 extended the
+    pipeline past it (data prep -> fine-tune -> quantize -> benchmark ->
+    report is the whole point; the notebook's terminal action should be
+    the last stage that actually exists, not frozen at Day 2's)."""
+    notebook = load_notebook()
+    sources = _cell_sources(notebook)
+    packaging_index = next(
+        i
+        for i, source in enumerate(sources)
+        if 'artifact_name = "lora_bench_smoke_artifacts"' in source
+    )
+    packaging_source = sources[packaging_index]
+    assert "lora_bench_smoke_artifacts" in packaging_source
+    assert "full_training_result.json" in packaging_source
+    assert "run_metadata.json" in packaging_source
+    assert "reloaded_generation.json" in packaging_source
+    assert "lora_sweep_results.json" in packaging_source
+    assert "preprocessing_counters.json" in packaging_source
+    assert "write_checksums(artifact_dir, RUN_MODE)" in packaging_source
+    assert "sha256_file(artifact_dir / relative_path) == digest" in packaging_source
+    # The download is Colab-only -- off Colab the archive stays on disk and
+    # the cell says so instead of crashing on an import of google.colab.
+    # What must hold is that nothing in this cell happens after the archive
+    # is built except handing it over.
+    assert "files.download(archive_path)" in packaging_source
+    assert packaging_source.index("make_archive") < packaging_source.index("files.download(")
+    assert "if IS_COLAB:" in packaging_source
+
+    benchmark_index = next(
+        i for i, source in enumerate(sources) if "Benchmark: base vs. fine-tuned" in source
+    )
+    assert packaging_index < benchmark_index, (
+        "training-artifact packaging must still precede the benchmark section"
+    )
+    later_source = "\n".join(sources[packaging_index + 1 :])
+    assert "files.download(" not in later_source
+
+
+def test_benchmark_table_render_is_the_final_notebook_action():
     notebook = load_notebook()
     final_cell = notebook["cells"][-1]
     assert final_cell["cell_type"] == "code"
     final_source = "".join(final_cell["source"])
-    assert "lora_bench_smoke_artifacts" in final_source
-    assert "lora_bench_training_artifacts" in final_source
-    assert "full_training_result.json" in final_source
-    assert "run_metadata.json" in final_source
-    assert "reloaded_generation.json" in final_source
-    assert "lora_sweep_results.json" in final_source
-    assert "preprocessing_counters.json" in final_source
-    assert "write_checksums(artifact_dir, RUN_MODE)" in final_source
-    assert "sha256_file(artifact_dir / relative_path) == digest" in final_source
-    # The download is the last ACTION, but it is Colab-only now -- off Colab the
-    # archive stays on disk and the cell says so instead of crashing on an
-    # import of google.colab. What must hold is that nothing happens after the
-    # archive is built except handing it over.
-    assert "files.download(archive_path)" in final_source
-    assert final_source.index("make_archive") < final_source.index("files.download(")
-    assert "if IS_COLAB:" in final_source
-
-    earlier_source = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"][:-1])
-    assert "files.download(" not in earlier_source
+    assert "render_markdown_table" in final_source
+    assert "summarize_all" in final_source
+    assert "read_benchmark_jsonl" in final_source

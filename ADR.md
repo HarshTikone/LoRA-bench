@@ -687,3 +687,42 @@ computing something wrong) or an inherent property of NF4-dequantized
 training producing a model that doesn't survive re-quantization at a
 different precision. Distinguishing those is future work, not blocking --
 but reporting the number without that caveat would be.
+
+### ADR-0006 amendment — the Q4_K_M "corruption" was a `/mnt/c` I/O artifact, not the file (2026-09-11)
+
+While preparing to benchmark the quantized variant, `llama-cli` reported:
+`tensor 'blk.26.ffn_up.weight' data is not within the file bounds, model is
+corrupted or incomplete` -- loading the artifact directly from
+`/mnt/c/Users/harsh/lora_bench_runs/`. That looked like real corruption in
+the artifact this ADR already recorded sizes for, so it was treated as one
+(and reported as such before being fully isolated -- worth naming plainly
+rather than quietly correcting).
+
+It wasn't. Isolation, in order:
+
+1. SHA-256 was identical across the original file and every copy made
+   during debugging -- never evidence of corruption on its own, but
+   consistent with "the bytes on disk are fine."
+2. The independent `gguf` Python library (a different codebase than
+   llama.cpp's C++ loader) read the same file and reported `blk.26.ffn_up.weight`
+   fully in-bounds, contiguous with its neighbors, with the last tensor
+   ending exactly at EOF. A second implementation agreeing the layout is
+   sound is real evidence, not just consistent with one.
+3. A byte-for-byte-identical re-quantize (Q4_K_M quantization is
+   deterministic; the fresh output's SHA-256 matched the original exactly)
+   loaded and generated correctly via `llama-server` -- but only once copied
+   to WSL's native filesystem first. Loading the *same bytes* from `/mnt/c`
+   directly (via `llama-server` this time, to rule out an unrelated
+   `llama-cli` conversation-mode hang that muddied earlier attempts) stalled
+   for 20+ seconds accumulating only ~6 seconds of CPU time, blocked on a
+   futex -- the signature of a large mmap stalling on `/mnt/c`'s 9P bridge,
+   not a computation.
+
+**Conclusion:** the artifact was never corrupted. `/mnt/c` access to a
+~1 GB file over WSL2's cross-filesystem bridge is unreliable enough to
+produce a spurious bounds error on an otherwise-valid file. Standing
+practice from here: copy any GGUF this project will actually run against
+into WSL's native filesystem (`~/lora_bench_runs/`) first;
+`/mnt/c/Users/...` is fine for one-shot writes (that is how
+`llama-quantize`'s own output already reached disk) but not for repeated or
+performance-sensitive reads.

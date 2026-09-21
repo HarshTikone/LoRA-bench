@@ -1,5 +1,7 @@
 # Portfolio case study: LoRA Bench
 
+[Explore the interactive demo](https://lora-bench-interview-demo.harshtikonehs28.chatgpt.site) to walk through the problem, engineering approach, and real held-out examples in an interview. The public demo presents summarized evidence and does not generate patches.
+
 ## The short version
 
 I built a reproducible research pipeline to test whether a small open-source

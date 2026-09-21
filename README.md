@@ -7,6 +7,8 @@ merges and quantizes the adapter, and compares base, fine-tuned, and GGUF
 variants on a held-out test set. It is a benchmark, **not an autonomous
 security-patching tool**.
 
+**[Try the interactive interview demo](https://lora-bench-interview-demo.harshtikonehs28.chatgpt.site)** — a guided explanation of the motivation, build, measured outcomes, and selected held-out cases. It uses summarized saved results, not live security-patch generation.
+
 On the latest saved 50-example local benchmark, fine-tuning improved
 reference-code similarity on **44/50 examples**. Mean similarity increased
 from **0.151 to 0.333** (a **2.2×** increase); the paired mean improvement

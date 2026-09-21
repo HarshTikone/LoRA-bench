@@ -27,3 +27,6 @@ outputs/
 # Session scratch (e.g. hardening-pass prompts saved to the repo root before
 # being pasted in) — not project artifacts, never meant to be committed.
 /DAY1_FIX_PROMPT*.md
+
+# Separately managed Sites source checkout for the public interview demo.
+/interview-demo/

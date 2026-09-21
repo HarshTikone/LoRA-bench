@@ -1,13 +1,11 @@
 # Notebooks
 
-`finetune.ipynb` — Day 2: data prep (re-running Day 1's pipeline inside
-Colab) through LoRA/QLoRA fine-tuning, including the rank sweep and
-adapter save. Built to run standalone on a free-tier T4. Its bounded smoke
-mode passed on a real Tesla T4 at commit `8722bc5`; the full three-rank
-sweep and three-epoch training run are still pending. The committed
-`RUN_MODE = "smoke"` default prevents an accidental expensive run; change
-only that value to `"full"` in a fresh runtime for the reviewed Day 2 run
-(see the notebook's own "Before you start"/"Next" sections).
+`finetune.ipynb` covers data prep, LoRA/QLoRA fine-tuning, the rank sweep,
+adapter save, and benchmark generation. Its bounded smoke mode passed on
+a real Tesla T4 at commit `8722bc5`. A full three-rank sweep and
+three-epoch training run later completed on a local GPU (ADR-0006), not
+on Colab. The committed `RUN_MODE = "smoke"` default prevents an accidental
+expensive run; change it to `"full"` only for an intentional fresh run.
 
 Day 3 replaced the smoke-only flow above with a resumable full training run
 (the notebook now completes the three-epoch fine-tune and saves
@@ -18,7 +16,13 @@ GGUF conversion, quantization, and the merge-fidelity check
 (`scripts/merge_adapter.py`, `scripts/verify_merge.py`) run outside this
 notebook — see the README's setup notes for why (Smart App Control blocks
 llama.cpp's Windows binaries; that tooling runs in WSL2 instead) and ADR-0006
-for the produced artifacts. The benchmark producer cells (quality/latency/
-memory/cost across base/fine-tuned/quantized) are the remaining piece of the
-`data prep -> fine-tune -> quantize -> benchmark -> report` pipeline this
-notebook is meant to run end to end.
+for the produced artifacts. The benchmark cells now write records and a
+manifest; the final cell generates a report with paired changes and failure
+IDs. This is not yet an unattended `data prep -> fine-tune -> quantize ->
+benchmark -> report` pipeline: GGUF conversion/quantization and
+`llama-server` startup still require separate steps. A separate
+`scripts/run_saved_benchmark.py` path has now completed a 50-example local
+run and produced the measured results in `RESULTS.md`. The notebook's
+benchmark hardware assumptions are local-machine-specific; neither the
+historical CPU benchmark nor the latest mixed-hardware run is a Colab
+end-to-end result.

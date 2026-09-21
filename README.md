@@ -1,29 +1,28 @@
 # LoRA Bench
 
-A fine-tuning and inference-cost study: LoRA/QLoRA-tune a small open LLM on
-a CVE fix-diff dataset, then compare **base vs. fine-tuned vs. quantized**
-versions on quality, latency, memory, and cost per 1K tokens. The notebook
-is built to run standalone on a free-tier Google Colab T4 session; the
-actual Day 2/3 runs behind the numbers in this repo happened on a local
-laptop GPU instead (see ADR-0007 for what that means for the cost column).
-Everything else (data prep, config, the eval/benchmark harness) is plain,
-unit-tested Python that runs here, with no GPU.
+An end-to-end **research prototype for measuring whether parameter-efficient
+fine-tuning helps a code model reproduce vulnerability fixes**. It prepares
+CVEfixes data, runs a three-rank QLoRA sweep, trains a 1.5B-parameter model,
+merges and quantizes the adapter, and compares base, fine-tuned, and GGUF
+variants on a held-out test set. It is a benchmark, **not an autonomous
+security-patching tool**.
 
-**Status:** Days 1-3 are done. Day 2: a full local fine-tuning run
-(r=32/alpha=64 per ADR-0006's sweep; adapter's best validation loss 0.8702).
-Day 3: GGUF conversion and Q4_K_M quantization, a merge-fidelity check
-(real drift found and documented, not hidden), and a real
-base-vs-fine-tuned-vs-quantized benchmark run — **entirely on CPU**, since
-this machine's GPU driver is not functioning (ADR-0007). See
-[ROADMAP.md](ROADMAP.md) for what shipped and [ADR.md](ADR.md) for why,
-including ADR-0007's full methodology and results.
+On the latest saved 50-example local benchmark, fine-tuning improved
+reference-code similarity on **44/50 examples**. Mean similarity increased
+from **0.151 to 0.333** (a **2.2×** increase); the paired mean improvement
+was **+0.182** with a 95% bootstrap interval of **+0.128 to +0.241**.
+The quantized GGUF is **68% smaller** than the merged fp16 weight file.
+These are measured research results, not claims of functional or security
+correctness. See [Results](RESULTS.md) for the full table, methods, failure
+analysis, and caveats, and [Portfolio case study](PORTFOLIO.md) for a
+non-technical overview.
 
-This repo will not claim a comparison result that didn't come from an
-actual run — the numbers in ADR-0007 came from `benchmark_records.jsonl`,
-produced by the notebook's benchmark cells against real model output, never
-a fabricated placeholder. They are CPU numbers, on a 12-example subset, for
-reasons ADR-0007 states plainly rather than implying a larger or
-GPU-backed run that didn't happen.
+The full training and 50-example benchmark ran on a local RTX 5050 laptop
+GPU; the GGUF variant was served by `llama.cpp` on CPU under WSL2. A free
+Colab T4 smoke run validated the training stack, but an unattended
+train-to-GGUF-to-benchmark Colab run is **not yet complete**. Earlier
+12-example CPU-only measurements remain documented in [ADR-0007](ADR.md)
+as historical results, not mixed into the latest comparison.
 
 ## What's here vs. what's coming
 
@@ -33,10 +32,17 @@ GPU-backed run that didn't happen.
 | LoRA/QLoRA fine-tune + rank sweep | local (full run) | done (Day 2) — r=32, best val loss 0.8702 |
 | GGUF conversion + Q4_K_M quantization | local CPU + WSL2 (llama.cpp) | done (Day 3) — see ADR-0006 for sizes/provenance |
 | Merge-fidelity check (`scripts/verify_merge.py`) | here (CPU, tested) | done (Day 3) — real drift found, see ADR-0006 |
-| GPU offload for benchmarking | local GPU | **blocked** — driver-level issue, see ADR-0007 |
+| GPU-backed base and adapter benchmark | local GPU | done — 50 paired test examples |
 | Eval/benchmark harness code (quality/latency/memory/cost) | here (CPU, tested) | done (Day 3) |
-| Benchmark run (base/fine-tuned/quantized, all-CPU) | local CPU (notebook) | done (Day 3) — see ADR-0007 for results |
-| End-to-end notebook + report | local | not started (Day 4) |
+| Historical 12-example benchmark | local CPU (notebook) | done (Day 3) — see ADR-0007 |
+| Saved-artifact 50-example benchmark + report | local GPU + WSL2 CPU | done — see RESULTS.md |
+| Unattended end-to-end Colab run | Colab | pending (Day 4): GGUF conversion, quantization, and server startup are still external steps |
+
+The latest local report was generated from 150 saved prediction records
+(50 matched examples × 3 variants), not transcribed from console output.
+The raw dataset-derived records stay out of Git; [RESULTS.md](RESULTS.md)
+records their checksums and aggregate findings. No Colab end-to-end
+comparison numbers are claimed.
 
 ## Repo layout
 
@@ -44,6 +50,7 @@ GPU-backed run that didn't happen.
 src/lora_bench/
   config.py          # typed, validated YAML config (data/model/lora/eval/quant sections)
   eval.py            # benchmark harness: scoring, bootstrap CIs, comparison, markdown table (CPU, tested)
+  report.py          # complete-run checks and evidence-backed Markdown report
   data/
     schema.py         # FixDiffExample record shape
     cvefixes.py        # CVEfixes -> instruction-tuning JSONL pipeline
@@ -51,6 +58,7 @@ src/lora_bench/
 scripts/
   merge_adapter.py    # merge a trained LoRA adapter into an fp16 base model (CPU), for GGUF conversion
   verify_merge.py     # merge-fidelity check: base+adapter vs. merged model, one process, one transformers version
+  run_saved_benchmark.py  # benchmark saved adapter + served GGUF without retraining
   scan_dataset.py      # dataset diagnostics
   token_budget.py      # checks example token lengths against model.max_seq_len
 configs/default.yaml  # the config values actually used by a run
@@ -171,11 +179,10 @@ wsl --install                 # if you don't have a WSL2 distro yet
 wsl sudo apt-get install -y libgomp1   # llama.cpp links OpenMP; Ubuntu's WSL image ships without it
 ```
 
-Then fetch a prebuilt release from llama.cpp's GitHub releases (the
-`ubuntu-x64` asset for CPU-only work, or a CUDA build if your GPU driver is
-actually functional — see ADR-0007 for why this project's GPU offload
-attempt stopped short of that) and run `llama-quantize`/`llama-cli` from
-there, pointing at paths under `/mnt/c/...`.
+Then fetch a prebuilt release from llama.cpp's GitHub releases and run
+`llama-quantize`/`llama-cli` from WSL2. ADR-0006 records this project's
+actual converter and quantizer versions, including the GPU-driver recovery
+that followed the earlier CPU-only run.
 
 Before running the converted model on *anything* downstream (benchmarking,
 serving), run the merge-fidelity check:
@@ -190,7 +197,25 @@ their eval loss against each other — never against a number recorded under a
 different `transformers` version (see ADR-0006's tokenizer/version notes for
 why that comparison would be meaningless).
 
-## Running the benchmark (Day 3, local, CPU)
+## Running a new saved-artifact benchmark
+
+For a **new benchmark of the existing saved adapter and GGUF** (without
+retraining), keep `llama-server` running against
+`lora_bench-Q4_K_M.gguf` and use `scripts/run_saved_benchmark.py` from the
+repository root in a CUDA-enabled Python environment with the repo package,
+`torch`, `transformers`, `peft`, `bitsandbytes`, and `requests` installed:
+
+```powershell
+python scripts/run_saved_benchmark.py --adapter "C:\path\to\adapter" --out-dir data\benchmark\new-run
+```
+
+It checks the served model identity, uses the held-out test split and the
+configured 50-example/300-token limits, and writes records, manifest, and
+`report.md` only after all three variants finish. It uses the GPU for the
+base and adapter, CPU `llama-server` for Q4_K_M. The cost rates are
+historical estimates, not current prices. Use a new empty output
+directory for each run. The existing 50-example result and its caveats are
+summarized in [RESULTS.md](RESULTS.md).
 
 The notebook's benchmark section (data prep -> fine-tune -> quantize ->
 **benchmark** -> report) needs `llama-server` already running against the
@@ -201,10 +226,10 @@ wsl bash -c "cp /mnt/c/Users/<you>/lora_bench_runs/lora_bench-Q4_K_M.gguf ~/lora
 wsl bash -c "cd ~/lcpp/llama-b<release> && ./llama-server -m ~/lora_bench_runs/lora_bench-Q4_K_M.gguf --port 8090 -c 2048"
 ```
 
-WSL2 forwards `localhost`, so the notebook (running in this repo's own
-venv, not WSL) reaches it at `http://127.0.0.1:8090` directly. See
-ADR-0007 for why this benchmark ran entirely on CPU (this machine's GPU
-driver is not functioning) and what that means for the results.
+WSL2 forwards `localhost`, so the notebook (running in Windows Python,
+not WSL) reaches it at `http://127.0.0.1:8090` directly. ADR-0007
+documents the earlier CPU-only run; [RESULTS.md](RESULTS.md) documents
+the later mixed-hardware 50-example run.
 
 ## Tests
 

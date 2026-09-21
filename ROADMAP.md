@@ -122,6 +122,15 @@ instead of an implicit boundary.
   with real numbers from an actual Colab run (never fabricated). Failure
   cases included, not just wins.
 
+  **Progress (2026-09-21):** a separate saved-artifact runner completed the
+  full configured 50-example test benchmark on local GPU + WSL2 CPU, and
+  produced a checked report with paired changes and failure IDs. Results
+  and inspected failures are published in RESULTS.md. This is meaningful
+  portfolio evidence but **does not close the original Colab end-to-end
+  requirement**: GGUF conversion/quantization and server startup still
+  happen outside the notebook, and the 50-example result is local, not
+  Colab. The historical 12-example CPU run remains separate in ADR-0007.
+
 - [ ] **Day 5 — Polish + final self-review.**
   Close out anything REVIEW.md still flags as questionable/blocking across
   prior days. Final read-through against all three MVP non-negotiables and

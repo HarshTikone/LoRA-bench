@@ -43,12 +43,12 @@ target-version = "py310"
 select = ["E", "F", "I", "UP"]
 
 [tool.pytest.ini_options]
-# Lets `pytest` resolve `import lora_bench...` even without the package
+# Lets `pytest` resolve `import lora_bench...` and `import scripts...` without the package
 # installed — repo-side code must be runnable/testable outside Colab with
 # nothing more than requirements-repo.txt installed. Running the CLI
 # directly (`python -m lora_bench...`) instead of via pytest still needs
 # either `pip install -e .` or `PYTHONPATH=src`; see README.md.
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 markers = [
     "network: hits a live external service (e.g. the HF Hub); skipped by default and in CI",

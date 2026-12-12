@@ -21,7 +21,7 @@ instead of an implicit boundary.
   (previous row-level split leaked near-duplicate CVE rows across the
   boundary), a manifest.json for provenance, per-drop-reason accounting,
   and several smaller correctness/packaging fixes. See ADR-0003 through
-  ADR-0005 and REVIEW.md for the full account — none of this was caught
+  ADR-0005 and docs/REVIEW.md for the full account — none of this was caught
   by the first self-review pass, which is itself worth remembering going
   into Day 2's review.
 
@@ -132,7 +132,7 @@ instead of an implicit boundary.
   Colab. The historical 12-example CPU run remains separate in ADR-0007.
 
 - [ ] **Day 5 — Polish + final self-review.**
-  Close out anything REVIEW.md still flags as questionable/blocking across
+  Close out anything docs/REVIEW.md still flags as questionable/blocking across
   prior days. Final read-through against all three MVP non-negotiables and
   the past-"just a demo" checklist before calling the project done.
 

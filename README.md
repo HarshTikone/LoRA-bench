@@ -151,7 +151,7 @@ The first returned smoke ZIP verified this path on a Tesla T4 at commit
 `8722bc5`: two rank-8 steps completed, completion-only validation loss was
 finite (`1.2186365`), peak allocated VRAM was `9,274,672,640` bytes, and a
 freshly reloaded adapter generated a non-empty deterministic response. The
-private ZIP's SHA-256 is recorded in `REVIEW.md`; these smoke figures are
+private ZIP's SHA-256 is recorded in `docs/REVIEW.md`; these smoke figures are
 stack-validation evidence, not a rank decision or a quality benchmark.
 They were measured at Hugging Face's default eval batch of 8. Later
 local/low-VRAM runs eval at batch 1; Trainer's unweighted per-batch
@@ -282,7 +282,7 @@ or the base model, each under its own terms noted above.
 - Secrets never committed: `HF_TOKEN` lives in a git-ignored `.env` here
   and in Colab's Secrets panel there, never in a notebook cell or history.
 - Every day's diff gets a self-review pass (`.claude/agents/reviewer.md`)
-  before being called done; open blocking items in `REVIEW.md` block
+  before being called done; open blocking items in `docs/REVIEW.md` block
   closing out the day.
 - The eventual report has to show a quality metric that could regress (not
   just the wins), document the LoRA hyperparameter choice as a defended

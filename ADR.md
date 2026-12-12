@@ -168,7 +168,7 @@ teacher-forced training example is the end of the sequence — the `output`
 would have silently taught the model to emit a fix that stops mid-token,
 and the Day 4 quality comparison would then be measuring a model trained
 on mutilated targets, not a real capability difference. Nothing validated
-this relationship and nothing caught it — see REVIEW.md's hardening-pass
+this relationship and nothing caught it — see docs/REVIEW.md's hardening-pass
 notes for how it surfaced.
 
 **Decision:** Add `DataConfig.max_combined_chars` (default 2600) as an
